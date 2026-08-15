@@ -48,6 +48,10 @@ static int aq2_fw_get_temp(struct aq_hw *hw, int *temp_mc);
 static int aq2_fw_get_thermal_limit(struct aq_hw *hw, int *limit_mc);
 static int aq2_fw_thermal_arm(struct aq_hw *hw, bool enable);
 static int aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot);
+static bool aq2_fw_cable_diag_supported(struct aq_hw *hw);
+static int aq2_fw_cable_diag_start(struct aq_hw *hw);
+static int aq2_fw_cable_diag_finish(struct aq_hw *hw,
+    struct aq_hw_cable_diag *cd);
 
 /* Coherent OUT-window read, bracketed by the transaction id. */
 static int
@@ -254,7 +258,7 @@ aq2_fw_get_mac_addr(struct aq_hw *hw, uint8_t *mac)
 	return (0);
 }
 
-/* No fw_mtx: the IN window is written only from iflib-serialised paths. */
+/* No fw_mtx: iflib or a cable diagnostic run serialises IN window writers. */
 static int
 aq2_fw_set_mode(struct aq_hw *hw, enum aq_hw_fw_mpi_state mode,
     enum aq_fw_link_speed speed)
@@ -639,6 +643,141 @@ aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot)
 	return (0);
 }
 
+/*
+ * A run starts on the toggle's rising edge, not on any change of it, and the
+ * firmware publishes each completed run under a fresh transaction id.  The
+ * IN window is driver-owned, so nothing clears the bit on our behalf: drive
+ * it low, then high, and lower it again once the run ends, leaving the next
+ * request's edge unambiguous however this one finished.  A falling edge
+ * starts nothing, so the extra writes cost only their acks.
+ */
+#define	AQ2_CABLE_DIAG_WAIT_SECS	10
+#define	AQ2_CABLE_DIAG_POLLS		120	/* at hz/4 each, thirty seconds */
+
+static void
+aq2_fw_cable_diag_arm(struct aq_hw *hw, bool run)
+{
+	uint32_t v;
+
+	v = AQ_READ_REG(hw, AQ2_FW_INTERFACE_IN_CABLE_DIAG_REG);
+	v &= ~(AQ2_FW_INTERFACE_IN_CABLE_DIAG_TOGGLE |
+	    AQ2_FW_INTERFACE_IN_CABLE_DIAG_WAIT);
+	v |= AQ2_CABLE_DIAG_WAIT_SECS <<
+	    AQ2_FW_INTERFACE_IN_CABLE_DIAG_WAIT_S;
+	if (run)
+		v |= AQ2_FW_INTERFACE_IN_CABLE_DIAG_TOGGLE;
+	AQ_WRITE_REG(hw, AQ2_FW_INTERFACE_IN_CABLE_DIAG_REG, v);
+}
+
+static bool
+aq2_fw_cable_diag_supported(struct aq_hw *hw)
+{
+	uint32_t caps;
+
+	if (aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_DEVICE_CAPS_REG, &caps, sizeof(caps)) != 0 ||
+	    aq_hw_err_from_flags(hw) != 0)
+		return (false);
+	return ((caps & AQ2_FW_INTERFACE_OUT_DEVICE_CAPS_CABLE_DIAG) != 0);
+}
+
+/* Lower the request whatever happened, so the next edge is real. */
+static int
+aq2_fw_cable_diag_disarm(struct aq_hw *hw, int err)
+{
+	int err2;
+
+	aq2_fw_cable_diag_arm(hw, false);
+	err2 = aq2_fw_wait_shared_ack(hw);
+	/* After a run, an unrequested PHY ignores a link request for a while. */
+	if (err2 == 0 && (AQ_READ_REG(hw, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG) &
+	    AQ2_FW_INTERFACE_IN_LINK_OPTIONS_LINK_UP) == 0) {
+		err2 = aq2_fw_reboot(hw);
+		if (err2 == 0)
+			err2 = aq2_fw_reset(hw);
+	}
+	return (err != 0 ? err : err2);
+}
+
+static int
+aq2_fw_cable_diag_start(struct aq_hw *hw)
+{
+	uint32_t v;
+	int err;
+
+	if (!aq2_fw_cable_diag_supported(hw))
+		return (ENOTSUP);
+
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_TRANSACT_REG, &v, sizeof(v));
+	if (err == 0)
+		err = aq_hw_err_from_flags(hw);
+	if (err != 0)
+		return (err);
+	hw->cable_diag_tid = v & AQ2_FW_INTERFACE_OUT_CABLE_DIAG_TRANSACT_ID;
+
+	aq2_fw_cable_diag_arm(hw, false);
+	err = aq2_fw_wait_shared_ack(hw);
+	if (err != 0)
+		return (err);
+
+	aq2_fw_cable_diag_arm(hw, true);
+	err = aq2_fw_wait_shared_ack(hw);
+	/* The edge may have landed even unacked, so lower it on the way out. */
+	if (err != 0)
+		return (aq2_fw_cable_diag_disarm(hw, err));
+
+	return (0);
+}
+
+static int
+aq2_fw_cable_diag_finish(struct aq_hw *hw, struct aq_hw_cable_diag *cd)
+{
+	uint32_t lane[AQ_CABLE_PAIRS];
+	uint32_t v, tid;
+	int err, i, timo;
+
+	for (timo = AQ2_CABLE_DIAG_POLLS; timo > 0; timo--) {
+		pause("aqcdiag", hz / 4);
+		err = aq2_fw_interface_buffer_read(hw,
+		    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_TRANSACT_REG, &v,
+		    sizeof(v));
+		if (err == 0)
+			err = aq_hw_err_from_flags(hw);
+		if (err != 0)
+			return (aq2_fw_cable_diag_disarm(hw, err));
+		tid = v & AQ2_FW_INTERFACE_OUT_CABLE_DIAG_TRANSACT_ID;
+		if (tid != hw->cable_diag_tid)
+			break;
+	}
+	if (timo == 0) {
+		trace_error(hw, dbg_fw, "aq2> cable diagnostic timed out");
+		return (aq2_fw_cable_diag_disarm(hw, ETIMEDOUT));
+	}
+
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_REG, lane, sizeof(lane));
+	if (err == 0)
+		err = aq_hw_err_from_flags(hw);
+	if (err != 0)
+		return (aq2_fw_cable_diag_disarm(hw, err));
+
+	for (i = 0; i < AQ_CABLE_PAIRS; i++) {
+		cd->pair[i].result = lane[i] &
+		    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_RESULT;
+		cd->pair[i].dist = (lane[i] &
+		    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_DIST) >>
+		    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_DIST_S;
+		cd->pair[i].far_dist = (lane[i] &
+		    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_FAR_DIST) >>
+		    AQ2_FW_INTERFACE_OUT_CABLE_DIAG_FAR_DIST_S;
+		cd->pair[i].dist_valid = true;
+		cd->pair[i].far_valid = true;
+	}
+
+	return (aq2_fw_cable_diag_disarm(hw, 0));
+}
+
 const struct aq_firmware_ops aq2_fw_ops = {
 	.reset = aq2_fw_reset,
 	.set_mode = aq2_fw_set_mode,
@@ -650,6 +789,9 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.get_temp = aq2_fw_get_temp,
 	.get_phy_fault = aq2_fw_get_phy_fault,
 	.get_phy_hot_warning = aq2_fw_get_phy_hot_warning,
+	.cable_diag_supported = aq2_fw_cable_diag_supported,
+	.cable_diag_start = aq2_fw_cable_diag_start,
+	.cable_diag_finish = aq2_fw_cable_diag_finish,
 	.phy_reset = NULL,	/* A2 clears thermal shutdown on its own reset */
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,

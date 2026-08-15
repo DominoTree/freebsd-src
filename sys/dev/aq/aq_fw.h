@@ -83,6 +83,11 @@ struct aq_firmware_ops
 	/* Reports the pre-shutdown PHY over-temperature warning. */
 	int (*get_phy_hot_warning)(struct aq_hw* hw, bool* hot);
 
+	/* Cable diagnostic: start arms a run, finish sleeps until its result. */
+	bool (*cable_diag_supported)(struct aq_hw* hw);
+	int (*cable_diag_start)(struct aq_hw* hw);
+	int (*cable_diag_finish)(struct aq_hw* hw, struct aq_hw_cable_diag* cd);
+
 	/* Resets the PHY (clears a latched thermal shutdown). */
 	int (*phy_reset)(struct aq_hw* hw);
 

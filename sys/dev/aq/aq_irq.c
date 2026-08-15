@@ -346,6 +346,10 @@ aq_if_update_admin_status(if_ctx_t ctx)
 	struct aq_hw_fc_info fc_neg;
 	int err;
 
+	/* A cable diagnostic owns the PHY; its end queues another pass. */
+	if (atomic_load_bool(&aq_dev->cable_diag_running))
+		return;
+
 	err = aq_hw_get_link_state(hw, &link_speed, &fc_neg);
 	if (err != 0 && !aq_dev->link_read_failed) {
 		aq_dev->link_read_failed = true;

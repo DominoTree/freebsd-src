@@ -125,6 +125,9 @@ struct aq_dev {
 	uint16_t          phy_fault_last;	/* last fault code reported */
 	bool              phy_hot_last;		/* last over-temperature warning */
 	bool              link_read_failed;	/* link state read is failing */
+	struct aq_hw_cable_diag cable_diag;	/* result of the last run */
+	bool              cable_diag_valid;	/* cable_diag has been filled */
+	bool              cable_diag_running;	/* a run owns the PHY; fw_mtx */
 	enum aq_thermal_state {
 		AQ_THERMAL_NORMAL = 0,	/* no thermal shutdown pending */
 		AQ_THERMAL_COOLING,	/* shut down; waiting to cool */
@@ -137,6 +140,7 @@ struct aq_dev {
 	bool              thermal_shutdown_enabled;	/* arm the shutdown */
 	int               thermal_arm_err;	/* last result returned */
 	bool              init_failed;		/* aq_hw_init() left the hw down */
+	bool              suspended;		/* IFDI_SUSPEND without resume */
 	int               init_retries;
 	bool              reset_pending;	/* a re-init is already queued */
 	int               media_active;

@@ -40,11 +40,13 @@
 #include <sys/bitstring.h>
 #include <sys/bus.h>
 #include <sys/kernel.h>
+#include <sys/lock.h>
 #include <sys/malloc.h>
 #include <sys/module.h>
 #include <sys/rman.h>
 #include <sys/sbuf.h>
 #include <sys/socket.h>
+#include <sys/sx.h>
 #include <sys/sysctl.h>
 
 #include <machine/bus.h>
@@ -547,6 +549,17 @@ aq_if_detach(if_ctx_t ctx)
 	return (0);
 }
 
+/* Stop, init and suspend must not reset the hardware under a run. */
+static void
+aq_cable_diag_wait(struct aq_dev *softc)
+{
+	mtx_lock(&softc->hw.fw_mtx);
+	while (softc->cable_diag_running)
+		mtx_sleep(&softc->cable_diag_running, &softc->hw.fw_mtx, 0,
+		    "aqcdwait", 0);
+	mtx_unlock(&softc->hw.fw_mtx);
+}
+
 static int
 aq_if_shutdown(if_ctx_t ctx)
 {
@@ -560,6 +573,8 @@ aq_if_suspend(if_ctx_t ctx)
 
 	AQ_DBG_ENTER();
 
+	aq_cable_diag_wait(softc);
+	softc->suspended = true;
 	if (aq_hw_deinit(&softc->hw) != 0)
 		device_printf(softc->dev,
 		    "could not shut the hardware down for suspend\n");
@@ -576,6 +591,8 @@ aq_if_resume(if_ctx_t ctx)
 
 	AQ_DBG_ENTER();
 	err = aq_hw_mpi_create(&softc->hw);
+	if (err == 0)
+		softc->suspended = false;
 	AQ_DBG_EXIT(err);
 	return (err);
 }
@@ -751,6 +768,7 @@ aq_if_init(if_ctx_t ctx)
 	AQ_DBG_ENTER();
 	softc = iflib_get_softc(ctx);
 	hw = &softc->hw;
+	aq_cable_diag_wait(softc);
 
 	atomic_store_rel_long(&hw->flags, 0);
 
@@ -863,6 +881,7 @@ aq_if_stop(if_ctx_t ctx)
 
 	softc = iflib_get_softc(ctx);
 	hw = &softc->hw;
+	aq_cable_diag_wait(softc);
 
 	/* disable interrupt */
 	aq_if_disable_intr(ctx);
@@ -1434,6 +1453,137 @@ aq_sysctl_temperature(SYSCTL_HANDLER_ARGS)
 	return (sysctl_handle_int(oidp, &val, 0, req));
 }
 
+/*
+ * A crossover code names the offending pair relative to the one reporting it,
+ * so the same code means a different pair depending on where it came from.
+ */
+static void
+aq_cable_result_sbuf(struct sbuf *sb, int pair, uint8_t result)
+{
+
+	switch (result) {
+	case AQ_CABLE_OK:
+		sbuf_cat(sb, "ok");
+		return;
+	case AQ_CABLE_CROSSOVER_1:
+	case AQ_CABLE_CROSSOVER_2:
+	case AQ_CABLE_CROSSOVER_3:
+		sbuf_printf(sb, "crossover to pair %c",
+		    'A' + (pair + result) % AQ_CABLE_PAIRS);
+		return;
+	case AQ_CABLE_SHORT:
+		sbuf_cat(sb, "short");
+		return;
+	case AQ_CABLE_LOW_MISMATCH:
+		sbuf_cat(sb, "low impedance mismatch");
+		return;
+	case AQ_CABLE_HIGH_MISMATCH:
+		sbuf_cat(sb, "high impedance mismatch");
+		return;
+	case AQ_CABLE_OPEN:
+		sbuf_cat(sb, "open");
+		return;
+	}
+	sbuf_printf(sb, "unknown (%u)", result);
+}
+
+/*
+ * Reading reports the last run; writing starts a new one.  The test drives
+ * pulses down the pairs and drops an established link, so it must not run on
+ * a read -- that would fire on any sysctl walk of the tree.
+ */
+static int
+aq_sysctl_cable_diag(SYSCTL_HANDLER_ARGS)
+{
+	struct aq_dev   *softc = arg1;
+	const struct aq_firmware_ops *ops = softc->hw.fw_ops;
+	struct aq_hw_cable_diag cd;
+	struct aq_hw_fc_info fc = {};
+	struct sbuf     *sb;
+	struct sx       *ctx_lock;
+	bool            valid;
+	int             error, i;
+
+	if (ops == NULL || ops->cable_diag_start == NULL)
+		return (ENOTSUP);
+
+	/* Format from a snapshot: a concurrent run republishes as we read. */
+	mtx_lock(&softc->hw.fw_mtx);
+	cd = softc->cable_diag;
+	valid = softc->cable_diag_valid;
+	mtx_unlock(&softc->hw.fw_mtx);
+
+	sb = sbuf_new_for_sysctl(NULL, NULL, 256, req);
+	if (sb == NULL)
+		return (ENOMEM);
+
+	if (!valid)
+		sbuf_cat(sb, "not run; write to this node to start one");
+	else {
+		for (i = 0; i < AQ_CABLE_PAIRS; i++) {
+			struct aq_hw_cable_pair *p = &cd.pair[i];
+
+			sbuf_printf(sb, "\npair %c: ", 'A' + i);
+			aq_cable_result_sbuf(sb, i, p->result);
+			if (p->result == AQ_CABLE_OK)
+				continue;
+			if (p->dist_valid)
+				sbuf_printf(sb, " at %u m", p->dist);
+			if (p->far_valid)
+				sbuf_printf(sb, " (far end %u m)", p->far_dist);
+		}
+		sbuf_cat(sb, "\n");
+	}
+
+	/* The old value goes out before a write disturbs the link. */
+	error = sbuf_finish(sb);
+	sbuf_delete(sb);
+	if (error != 0 || req->newptr == NULL)
+		return (error);
+
+	ctx_lock = iflib_ctx_lock_get(softc->ctx);
+	/* Detach frees this node with the lock held. */
+	if (!sx_try_xlock(ctx_lock))
+		return (EBUSY);
+	if (softc->cable_diag_running)
+		error = EBUSY;
+	else if (iflib_in_detach(softc->ctx) || softc->suspended ||
+	    softc->init_failed)
+		error = ENXIO;
+	else
+		error = ops->cable_diag_start(&softc->hw);
+	if (error == 0) {
+		mtx_lock(&softc->hw.fw_mtx);
+		softc->cable_diag_running = true;
+		mtx_unlock(&softc->hw.fw_mtx);
+		/* The admin task skips the run, so report the drop here. */
+		if (softc->linkup) {
+			device_printf(softc->dev,
+			    "link DOWN, cable diagnostic running\n");
+			softc->linkup = false;
+			softc->link_speed = 0;
+			iflib_link_state_change(softc->ctx, LINK_STATE_DOWN, 0);
+			aq_mediastatus_update(softc, 0, &fc);
+		}
+	}
+	sx_xunlock(ctx_lock);
+	if (error != 0)
+		return (error);
+
+	error = ops->cable_diag_finish(&softc->hw, &cd);
+	mtx_lock(&softc->hw.fw_mtx);
+	if (error == 0) {
+		softc->cable_diag = cd;
+		softc->cable_diag_valid = true;
+	}
+	softc->cable_diag_running = false;
+	wakeup(&softc->cable_diag_running);
+	mtx_unlock(&softc->hw.fw_mtx);
+	iflib_admin_intr_deferred(softc->ctx);
+
+	return (error);
+}
+
 /* arg2 selects the counter: 0 = link up, 1 = link down. */
 static int
 aq_sysctl_fw_link_counter(SYSCTL_HANDLER_ARGS)
@@ -1498,6 +1648,16 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 			    "Arm the PHY's autonomous thermal shutdown");
 		}
 	}
+
+	/* A cage has no twisted pairs to reflect off, whatever the F/W says. */
+	if (softc->media_type == AQ_MEDIA_TYPE_TP &&
+	    softc->hw.fw_ops != NULL &&
+	    softc->hw.fw_ops->cable_diag_supported != NULL &&
+	    softc->hw.fw_ops->cable_diag_supported(&softc->hw))
+		SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "cable_diag",
+		    CTLTYPE_STRING | CTLFLAG_RW | CTLFLAG_MPSAFE, softc, 0,
+		    aq_sysctl_cable_diag, "A",
+		    "Cable diagnostic: write to run one, read for the result");
 
 	/* Only some firmware interface versions count link transitions. */
 	if (softc->hw.fw_ops != NULL &&
