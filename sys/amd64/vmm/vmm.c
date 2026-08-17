@@ -110,6 +110,7 @@ struct vlapic;
 	VCPU_CTR4((vcpu)->vm, (vcpu)->vcpuid, format, p1, p2, p3, p4)
 
 static void	vmmops_panic(void);
+static int	vm_iommu_destroy(struct vm *vm);
 
 static void
 vmmops_panic(void)
@@ -406,7 +407,7 @@ vm_cleanup(struct vm *vm, bool destroy)
 	ppt_unassign_all(vm);
 
 	if (vm->iommu != NULL)
-		iommu_destroy_domain(vm->iommu);
+		vm_iommu_destroy(vm);
 
 	if (destroy)
 		vrtc_cleanup(vm->vrtc);
@@ -557,6 +558,17 @@ vm_iommu_unmap(struct vm *vm)
 	return (error);
 }
 
+static int
+vm_iommu_destroy(struct vm *vm)
+{
+	int error;
+
+	error = vm_iommu_unmap(vm);
+	iommu_destroy_domain(vm->iommu);
+	vm->iommu = NULL;
+	return (error);
+}
+
 int
 vm_unassign_pptdev(struct vm *vm, int bus, int slot, int func)
 {
@@ -567,7 +579,7 @@ vm_unassign_pptdev(struct vm *vm, int bus, int slot, int func)
 		return (error);
 
 	if (ppt_assigned_devices(vm) == 0)
-		error = vm_iommu_unmap(vm);
+		error = vm_iommu_destroy(vm);
 
 	return (error);
 }
@@ -588,11 +600,16 @@ vm_assign_pptdev(struct vm *vm, int bus, int slot, int func)
 		if (vm->iommu == NULL)
 			return (ENXIO);
 		map = true;
+		error = vm_iommu_map(vm);
+		if (error != 0) {
+			vm_iommu_destroy(vm);
+			return (error);
+		}
 	}
 
 	error = ppt_assign_device(vm, bus, slot, func);
-	if (error == 0 && map)
-		error = vm_iommu_map(vm);
+	if (error != 0 && map)
+		vm_iommu_destroy(vm);
 	return (error);
 }
 
