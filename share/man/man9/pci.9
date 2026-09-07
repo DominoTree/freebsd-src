@@ -171,7 +171,7 @@
 .Fa "uint32_t val"
 .Fa "int width"
 .Fc
-.Ft bool
+.Ft int
 .Fn pcie_flr "device_t dev" "u_int max_delay" "bool force"
 .Ft bool
 .Fn pcie_flr_supported "device_t dev"
@@ -849,7 +849,7 @@ If
 .Fa dev
 is not a PCI-express device or does not support Function Level Resets via
 the PCI-express device control register,
-.Dv false
+.Er EOPNOTSUPP
 is returned.
 Pending transactions are drained by disabling busmastering and calling
 .Fn pcie_wait_for_pending_transactions
@@ -866,7 +866,7 @@ fails with a timeout and
 is
 .Dv false ,
 busmastering is re-enabled and
-.Dv false
+.Er EBUSY
 is returned.
 If
 .Fn pcie_wait_for_pending_transactions
@@ -877,8 +877,12 @@ is
 the device is reset despite the timeout.
 After the reset has been requested,
 .Nm pcie_flr
-sleeps for at least 100 milliseconds before returning
-.Dv true .
+sleeps for at least 100 milliseconds and then waits for the function to
+respond to configuration requests.
+If it does not respond,
+.Er ETIMEDOUT
+is returned.
+Otherwise zero is returned.
 Note that
 .Nm pcie_flr
 does not save and restore any state around the reset.

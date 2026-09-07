@@ -2808,7 +2808,9 @@ iavf_sysctl_vflr_reset(SYSCTL_HANDLER_ARGS)
 		return (error);
 
 	if (do_reset == 1) {
-		if (!pcie_flr(dev, max(pcie_get_max_completion_timeout(dev) / 1000, 10), true)) {
+		if (pcie_flr(dev,
+		    max(pcie_get_max_completion_timeout(dev) / 1000, 10),
+		    true) != 0) {
 			device_printf(dev, "PCIE FLR failed\n");
 			error = EIO;
 		}

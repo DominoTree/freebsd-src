@@ -896,7 +896,7 @@ ixgbe_iov_recovery_task(void *context, int pending __unused)
 			vf->pci_saved_command = command;
 			vf->flags |= IXGBE_VF_PCI_STATE_SAVED;
 		}
-		success = pcie_flr(vfdev[i], flr_delay, true);
+		success = pcie_flr(vfdev[i], flr_delay, true) == 0;
 	} else
 		success = false;
 	if (success && !(vf->flags & IXGBE_VF_QUARANTINED)) {

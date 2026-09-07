@@ -449,7 +449,7 @@ nvme_ctrlr_pcie_flr(struct nvme_controller *ctrlr, uint32_t csts)
 	nvme_printf(ctrlr,
 	    "fatal status; attempting PCIe function level reset\n");
 	pci_save_state(ctrlr->dev);
-	if (!pcie_flr(ctrlr->dev, 1000, true)) {
+	if (pcie_flr(ctrlr->dev, 1000, true) != 0) {
 		pci_restore_state(ctrlr->dev);
 		nvme_printf(ctrlr, "PCIe function level reset failed\n");
 		nvme_ctrlr_devctl(ctrlr, "FLR_FAILED", "csts=0x%08x", csts);

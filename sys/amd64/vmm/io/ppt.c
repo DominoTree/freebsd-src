@@ -407,7 +407,8 @@ ppt_pci_reset(device_t dev)
 {
 
 	if (pcie_flr(dev,
-	     max(pcie_get_max_completion_timeout(dev) / 1000, 10), true))
+	     max(pcie_get_max_completion_timeout(dev) / 1000, 10),
+	     true) != EOPNOTSUPP)
 		return;
 
 	pci_power_reset(dev);
@@ -556,15 +557,17 @@ ppt_reset_device(struct vm *vm, int bus, int slot, int func)
 
 	/*
 	 * A guest-requested FLR must not be escalated to a power reset.  The
-	 * support check above and force=true mean that pcie_flr() cannot fail
-	 * for a stable function.  If its support nevertheless disappears
-	 * between the two checks, destructive preparation has already torn down
-	 * host interrupt resources.  Return EIO so bhyve discards the now-stale
-	 * guest interrupt state even though the FLR was not initiated.
+	 * support check above and force=true mean that pcie_flr() can only fail
+	 * for a stable function that does not answer afterwards.  If its
+	 * support nevertheless disappears between the two checks, destructive
+	 * preparation has already torn down host interrupt resources.  Return
+	 * EIO so bhyve discards the now-stale guest interrupt state whether or
+	 * not the FLR was initiated.
 	 */
-	if (!pcie_flr(ppt->dev,
-	    max(pcie_get_max_completion_timeout(ppt->dev) / 1000, 10), true)) {
-		device_printf(ppt->dev, "guest FLR could not be performed\n");
+	if (pcie_flr(ppt->dev,
+	    max(pcie_get_max_completion_timeout(ppt->dev) / 1000, 10),
+	    true) != 0) {
+		device_printf(ppt->dev, "guest FLR failed\n");
 		error = EIO;
 		goto restore;
 	}

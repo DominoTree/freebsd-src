@@ -7254,6 +7254,25 @@ pcie_wait_for_pending_transactions(device_t dev, u_int max_delay)
 	return (true);
 }
 
+#define	PCI_RESET_READY_TIMEOUT_MS	5000
+
+static bool
+pci_wait_for_ready(device_t dev, u_int max_delay)
+{
+	u_int todo;
+
+	while (pci_read_config(dev, PCIR_COMMAND, 2) == 0xffff) {
+		if (max_delay == 0)
+			return (false);
+
+		todo = MIN(max_delay, 10);
+		pause_sbt("pcirdy", todo * SBT_1MS, 0, C_HARDCLOCK);
+		max_delay -= todo;
+	}
+
+	return (true);
+}
+
 /*
  * Determine the maximum Completion Timeout in microseconds.
  *
@@ -7390,18 +7409,20 @@ pcie_flr_supported(device_t dev)
  *
  * This function first waits for any pending transactions to complete
  * within the timeout specified by max_delay.  If transactions are
- * still pending, the function will return false without attempting a
+ * still pending, the function will return EBUSY without attempting a
  * reset.
  *
  * If dev is not a PCI-express function, or neither advertises FLR nor
- * has a quirk enabling FLR, this function returns false.
+ * has a quirk enabling FLR, this function returns EOPNOTSUPP.
  *
  * Note that no registers are saved or restored.  The caller is
  * responsible for saving and restoring any registers including
  * PCI-standard registers via pci_save_state() and
  * pci_restore_state().
+ *
+ * If the function does not answer afterwards, ETIMEDOUT is returned.
  */
-bool
+int
 pcie_flr(device_t dev, u_int max_delay, bool force)
 {
 	struct pci_devinfo *dinfo = device_get_ivars(dev);
@@ -7410,7 +7431,7 @@ pcie_flr(device_t dev, u_int max_delay, bool force)
 	int cap;
 
 	if (!pcie_flr_supported(dev))
-		return (false);
+		return (EOPNOTSUPP);
 
 	cap = dinfo->cfg.pcie.pcie_location;
 
@@ -7425,7 +7446,7 @@ pcie_flr(device_t dev, u_int max_delay, bool force)
 	if (!pcie_wait_for_pending_transactions(dev, max_delay)) {
 		if (!force) {
 			pci_write_config(dev, PCIR_COMMAND, cmd, 2);
-			return (false);
+			return (EBUSY);
 		}
 		pci_printf(&dinfo->cfg,
 		    "Resetting with transactions pending after %d ms\n",
@@ -7451,10 +7472,17 @@ pcie_flr(device_t dev, u_int max_delay, bool force)
 	/* Wait for 100ms. */
 	pause_sbt("pcieflr", (100 + compl_delay) * SBT_1MS, 0, C_HARDCLOCK);
 
+	/* An unfinished reset reads back as a false pending. */
+	if (!pci_wait_for_ready(dev, PCI_RESET_READY_TIMEOUT_MS)) {
+		pci_printf(&dinfo->cfg, "No response %d ms after FLR\n",
+		    100 + compl_delay + PCI_RESET_READY_TIMEOUT_MS);
+		return (ETIMEDOUT);
+	}
+
 	if (pci_read_config(dev, cap + PCIER_DEVICE_STA, 2) &
 	    PCIEM_STA_TRANSACTION_PND)
 		pci_printf(&dinfo->cfg, "Transactions pending after FLR!\n");
-	return (true);
+	return (0);
 }
 
 /*
@@ -7465,13 +7493,21 @@ pcie_flr(device_t dev, u_int max_delay, bool force)
 int
 pci_power_reset(device_t dev)
 {
+	struct pci_devinfo *dinfo = device_get_ivars(dev);
 	int ps;
 
 	ps = pci_get_powerstate(dev);
 	if (ps != PCI_POWERSTATE_D0 && ps != PCI_POWERSTATE_D3)
 		pci_set_powerstate(dev, PCI_POWERSTATE_D0);
 	pci_set_powerstate(dev, PCI_POWERSTATE_D3);
-	pci_set_powerstate(dev, ps);
+	pci_set_powerstate(dev, PCI_POWERSTATE_D0);
+
+	/* Two D3 transitions, 10 ms each. */
+	if (!pci_wait_for_ready(dev, PCI_RESET_READY_TIMEOUT_MS)) {
+		pci_printf(&dinfo->cfg, "No response %d ms after power reset\n",
+		    20 + PCI_RESET_READY_TIMEOUT_MS);
+		return (ETIMEDOUT);
+	}
 	return (0);
 }
 
@@ -7531,10 +7567,11 @@ pci_reset_child(device_t dev, device_t child, int flags)
 		error = BUS_SUSPEND_CHILD(dev, child);
 	}
 	if (error == 0) {
-		if (!pcie_flr(child, 1000, false)) {
+		error = pcie_flr(child, 1000, false);
+		if (error == EOPNOTSUPP || error == EBUSY) {
 			error = BUS_RESET_PREPARE(dev, child);
 			if (error == 0)
-				pci_power_reset(child);
+				error = pci_power_reset(child);
 			BUS_RESET_POST(dev, child);
 		}
 		if ((flags & DEVF_RESET_DETACH) != 0)

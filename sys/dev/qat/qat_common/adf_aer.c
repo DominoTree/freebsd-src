@@ -105,7 +105,7 @@ adf_reset_flr(struct adf_accel_dev *accel_dev)
 	pci_save_state(pdev);
 	if (pcie_flr(pdev,
 		     max(pcie_get_max_completion_timeout(pdev) / 1000, 10),
-		     true)) {
+		     true) != EOPNOTSUPP) {
 		pci_restore_state(pdev);
 		return;
 	}
