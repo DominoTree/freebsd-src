@@ -576,6 +576,8 @@ m_epg_pagelen(const struct mbuf *m, int pidx, int pgoff)
 #define	M_HASHTYPE_CLEAR(m)	M_HASHTYPE_SET(m, M_HASHTYPE_NONE)
 #define	M_HASHTYPE_TEST(m, v)	(M_HASHTYPE_GET(m) == (v))
 #define	M_HASHTYPE_ISHASH(m)	(M_HASHTYPE_GET(m) > M_HASHTYPE_OPAQUE)
+#define	M_HASHTYPE_ISRSS(m)					\
+    (M_HASHTYPE_ISHASH(m) && M_HASHTYPE_GET(m) != M_HASHTYPE_OPAQUE_HASH)
 
 static inline bool
 m_hashtype_ishash_tcp(const struct mbuf *m)
