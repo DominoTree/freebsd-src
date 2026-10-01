@@ -167,6 +167,7 @@ ppt_attach(device_t dev)
 
 	PPT_LOCK();
 	cmd1 = cmd = pci_read_config(dev, PCIR_COMMAND, 2);
+	cmd |= PCIM_CMD_INTxDIS;
 	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN);
 	pci_write_config(dev, PCIR_COMMAND, cmd, 2);
 	error = iommu_remove_device(iommu_host_domain(), dev, pci_get_rid(dev));
@@ -481,7 +482,9 @@ ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 	if (error != 0)
 		goto out;
 
+	/* Mask INTx before MSI teardown (PCI_QUIRK_MSI_INTX_BUG leaves it clear). */
 	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+	cmd |= PCIM_CMD_INTxDIS;
 	cmd &= ~PCIM_CMD_BUSMASTEREN;
 	pci_write_config(ppt->dev, PCIR_COMMAND, cmd, 2);
 	ppt->resetting = true;
@@ -595,9 +598,8 @@ restore:
 		error = EIO;
 		goto out;
 	}
-	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN |
-	    PCIM_CMD_INTxDIS);
-	cmd |= enables | (original_cmd & PCIM_CMD_INTxDIS);
+	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN);
+	cmd |= enables | PCIM_CMD_INTxDIS;
 	pci_write_config(ppt->dev, PCIR_COMMAND, cmd, 2);
 	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
 	if (cmd == 0xffff || (cmd & enables) != enables) {
