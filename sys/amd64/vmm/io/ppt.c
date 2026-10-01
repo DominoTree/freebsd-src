@@ -167,6 +167,7 @@ ppt_attach(device_t dev)
 
 	PPT_LOCK();
 	cmd1 = cmd = pci_read_config(dev, PCIR_COMMAND, 2);
+	cmd |= PCIM_CMD_INTxDIS;
 	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN);
 	pci_write_config(dev, PCIR_COMMAND, cmd, 2);
 	error = iommu_remove_device(iommu_host_domain(), dev, pci_get_rid(dev));
@@ -278,6 +279,18 @@ ppt_unmap_all_mmio(struct vm *vm, struct pptdev *ppt)
 	}
 }
 
+/* MSI setup leaves INTx enabled on PCI_QUIRK_MSI_INTX_BUG devices. */
+static void
+ppt_mask_intx(struct pptdev *ppt)
+{
+	uint16_t cmd;
+
+	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+	if ((cmd & PCIM_CMD_INTxDIS) == 0)
+		pci_write_config(ppt->dev, PCIR_COMMAND,
+		    cmd | PCIM_CMD_INTxDIS, 2);
+}
+
 static void
 ppt_teardown_msi(struct pptdev *ppt)
 {
@@ -288,6 +301,7 @@ ppt_teardown_msi(struct pptdev *ppt)
 	if (ppt->msi.num_msgs == 0)
 		return;
 
+	ppt_mask_intx(ppt);
 	for (i = 0; i < ppt->msi.num_msgs; i++) {
 		rid = ppt->msi.startrid + i;
 		res = ppt->msi.res[i];
@@ -338,6 +352,7 @@ ppt_teardown_msix(struct pptdev *ppt)
 	if (ppt->msix.num_msgs == 0)
 		return;
 
+	ppt_mask_intx(ppt);
 	for (i = 0; i < ppt->msix.num_msgs; i++)
 		ppt_teardown_msix_intr(ppt, i);
 
@@ -481,7 +496,9 @@ ppt_unassign_device(struct vm *vm, int bus, int slot, int func)
 	if (error != 0)
 		goto out;
 
+	/* Keep INTx masked across both Command writes. */
 	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
+	cmd |= PCIM_CMD_INTxDIS;
 	cmd &= ~PCIM_CMD_BUSMASTEREN;
 	pci_write_config(ppt->dev, PCIR_COMMAND, cmd, 2);
 	ppt->resetting = true;
@@ -595,9 +612,8 @@ restore:
 		error = EIO;
 		goto out;
 	}
-	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN |
-	    PCIM_CMD_INTxDIS);
-	cmd |= enables | (original_cmd & PCIM_CMD_INTxDIS);
+	cmd &= ~(PCIM_CMD_PORTEN | PCIM_CMD_MEMEN | PCIM_CMD_BUSMASTEREN);
+	cmd |= enables | PCIM_CMD_INTxDIS;
 	pci_write_config(ppt->dev, PCIR_COMMAND, cmd, 2);
 	cmd = pci_read_config(ppt->dev, PCIR_COMMAND, 2);
 	if (cmd == 0xffff || (cmd & enables) != enables) {
