@@ -263,7 +263,7 @@ aq_thermal_poll(struct aq_dev *aq_dev)
 	    "link\n", aq_dev->thermal_temp_mc / 1000);
 	aq_dev->thermal_state = AQ_THERMAL_NORMAL;
 	aq_dev->reset_pending = true;
-	iflib_request_reset(aq_dev->ctx);
+	iflib_request_reset_if_running(aq_dev->ctx);
 	iflib_admin_intr_deferred(aq_dev->ctx);
 }
 
