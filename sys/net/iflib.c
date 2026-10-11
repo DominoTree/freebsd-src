@@ -387,8 +387,9 @@ typedef struct iflib_sw_tx_desc_array {
 #define	IFC_DO_RESET		0x080
 #define	IFC_DO_WATCHDOG		0x100
 #define	IFC_DO_RESET_IF_UP	0x200
-#define	IFC_RESET_FLAGS		(IFC_DO_RESET | IFC_DO_RESET_IF_UP)
-#define	IFC_SPARE2		0x400
+#define	IFC_DO_RESET_IF_RUNNING	0x400
+#define	IFC_RESET_FLAGS		(IFC_DO_RESET | IFC_DO_RESET_IF_UP | \
+    IFC_DO_RESET_IF_RUNNING)
 #define	IFC_IN_DETACH		0x800
 
 #define	IFC_NETMAP_TX_IRQ	0x80000000
@@ -4304,7 +4305,9 @@ _task_fn_admin(void *context, int pending)
 	IFDI_LINK_INTR_ENABLE(ctx);
 	if ((ctx->ifc_active_reset_flags & IFC_DO_RESET) != 0 ||
 	    ((ctx->ifc_active_reset_flags & IFC_DO_RESET_IF_UP) != 0 &&
-	    (if_getflags(ctx->ifc_ifp) & IFF_UP) != 0))
+	    (if_getflags(ctx->ifc_ifp) & IFF_UP) != 0) ||
+	    ((ctx->ifc_active_reset_flags & IFC_DO_RESET_IF_RUNNING) != 0 &&
+	    iflib_is_running(ctx)))
 		iflib_if_init_locked(ctx);
 	CTX_UNLOCK(ctx);
 }
@@ -7540,6 +7543,15 @@ iflib_request_reset_if_up(if_ctx_t ctx)
 
 	STATE_LOCK(ctx);
 	ctx->ifc_flags |= IFC_DO_RESET_IF_UP;
+	STATE_UNLOCK(ctx);
+}
+
+void
+iflib_request_reset_if_running(if_ctx_t ctx)
+{
+
+	STATE_LOCK(ctx);
+	ctx->ifc_flags |= IFC_DO_RESET_IF_RUNNING;
 	STATE_UNLOCK(ctx);
 }
 
