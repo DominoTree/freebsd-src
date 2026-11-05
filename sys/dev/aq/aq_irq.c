@@ -64,7 +64,7 @@ aq_update_hw_stats(struct aq_dev *aq_dev)
 #define AQ_SDELTA(_N_) do { \
 	aq_dev->curr_stats._N_ += stats._N_ - aq_dev->last_stats._N_; \
 } while (0)
-	if (aq_dev->linkup) {
+	if (aq_dev->linkup && !stats.restart) {
 		AQ_SDELTA(uprc);
 		AQ_SDELTA(mprc);
 		AQ_SDELTA(bprc);
