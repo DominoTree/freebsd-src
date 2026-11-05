@@ -136,6 +136,7 @@ struct aq_dev {
 	int               thermal_recover_mc;	/* recover once cooled to here */
 	bool              thermal_shutdown_enabled;	/* arm the shutdown */
 	int               thermal_arm_err;	/* last result returned */
+	int               eee_err;		/* last result returned */
 	bool              init_failed;		/* aq_hw_init() left the hw down */
 	int               init_retries;
 	bool              reset_pending;	/* a re-init is already queued */

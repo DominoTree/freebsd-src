@@ -92,6 +92,9 @@ struct aq_firmware_ops
 	/* Reports the PHY high-temperature shutdown threshold (millidegrees C). */
 	int (*get_thermal_limit)(struct aq_hw* hw, int* limit_mc);
 
+	/* Advertise EEE at all supported rates or none; ENOTSUP without EEE. */
+	int (*eee_set)(struct aq_hw* hw, bool enable);
+
 	int (*led_control)(struct aq_hw* hw, uint32_t mode);
 };
 

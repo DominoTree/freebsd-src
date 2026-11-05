@@ -24,6 +24,7 @@ or
 .Cd dev.aq.%d.debug
 .Cd dev.aq.%d.debug_categories
 .Cd dev.aq.%d.thermal_shutdown.enabled
+.Cd dev.aq.%d.eee.enabled
 .Sh DESCRIPTION
 The
 .Nm
@@ -112,6 +113,22 @@ whether or not its firmware ships it armed; 0 disarms it on those same
 adapters.
 The driver applies the setting from its periodic status poll, normally
 within a second, and again after any reset of the adapter.
+.El
+.Pp
+The following variable controls Energy-Efficient Ethernet.
+It is present only on adapters whose firmware can advertise EEE, and
+it may also be set as a
+.Xr loader.conf 5
+tunable:
+.Bl -tag -width indent
+.It Va eee.enabled
+Advertise IEEE 802.3az Energy-Efficient Ethernet at every rate the
+adapter supports, so a link to a partner that also advertises it idles
+in low-power mode.
+The default, 0, advertises none; some partners drop and renegotiate an
+EEE link.
+The driver applies a change from its periodic status poll, and the
+firmware renegotiates the link.
 .El
 .Pp
 The following variables tune the driver's own tracing:

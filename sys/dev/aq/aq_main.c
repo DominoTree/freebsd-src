@@ -374,6 +374,7 @@ aq_if_attach_pre(if_ctx_t ctx)
 	hw->itr = -1;
 	hw->fc.fc_rx = 1;
 	hw->fc.fc_tx = 1;
+	hw->eee_enabled = false;
 	softc->linkup = 0U;
 	softc->thermal_shutdown_enabled = true;
 	/* Set here, not in aq_if_init(): a recovery re-init must not reset it. */
@@ -1466,6 +1467,7 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 	struct sysctl_oid_list  *child = SYSCTL_CHILDREN(tree);
 	struct aq_stats *stats = &softc->curr_stats;
 	struct sysctl_oid       *stat_node, *queue_node, *thermal_node;
+	struct sysctl_oid       *eee_node;
 	struct sysctl_oid_list  *stat_list, *queue_list;
 	uint32_t                link_up, link_down;
 	int                     temp_mc;
@@ -1501,6 +1503,18 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 			    &softc->thermal_shutdown_enabled, 0,
 			    "Arm the PHY's autonomous thermal shutdown");
 		}
+	}
+
+	/* ENOTSUP means the firmware advertises no EEE rate. */
+	if (softc->hw.fw_ops != NULL && softc->hw.fw_ops->eee_set != NULL &&
+	    softc->hw.fw_ops->eee_set(&softc->hw, softc->hw.eee_enabled) !=
+	    ENOTSUP) {
+		eee_node = SYSCTL_ADD_NODE(ctx, child, OID_AUTO, "eee",
+		    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL,
+		    "Energy-Efficient Ethernet");
+		SYSCTL_ADD_BOOL(ctx, SYSCTL_CHILDREN(eee_node), OID_AUTO,
+		    "enabled", CTLFLAG_RWTUN, &softc->hw.eee_enabled, 0,
+		    "Advertise Energy-Efficient Ethernet");
 	}
 
 	/* Only some firmware interface versions count link transitions. */

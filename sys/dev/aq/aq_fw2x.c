@@ -179,6 +179,9 @@ struct aq_fw2x_mailbox // struct fwHostInterface
 
 #define FW2X_RATE_MASK  (FW2X_RATE_100M | FW2X_RATE_1G | FW2X_RATE_2G5 | FW2X_RATE_5G | FW2X_RATE_10G)
 #define FW2X_EEE_MASK  (FW2X_FW_CAP_EEE_100M | FW2X_FW_CAP_EEE_1G | FW2X_FW_CAP_EEE_2G5 | FW2X_FW_CAP_EEE_5G | FW2X_FW_CAP_EEE_10G)
+/* Control-register EEE bits; the 100M bit is reserved there. */
+#define FW2X_CTRL_EEE_MASK (FW2X_FW_CAP_EEE_1G | FW2X_FW_CAP_EEE_2G5 | \
+    FW2X_FW_CAP_EEE_5G | FW2X_FW_CAP_EEE_10G)
 
 
 #define FW2X_MPI_LED_ADDR           0x31c
@@ -304,10 +307,9 @@ aq_fw2x_set_mode(struct aq_hw* hw, enum aq_hw_fw_mpi_state mode,
 		mpi_ctrl |= link_speed_mask_to_fw2x(speed);
 		mpi_ctrl &= ~FW2X_CAP_LINK_DROP;
 		mpi_ctrl &= ~(FW2X_FW_CAP_PAUSE | FW2X_FW_CAP_ASYM_PAUSE);
-#if 0 // #todo #flowcontrol #pause #eee
-		if (pHal->pCfg->eee)
-			mpi_ctrl |= FW2X_EEE_MASK;
-#endif
+		mpi_ctrl &= ~FW2X_CTRL_EEE_MASK;
+		if (hw->eee_enabled)
+			mpi_ctrl |= hw->fw_caps & FW2X_CTRL_EEE_MASK;
 		if (hw->fc.fc_rx)
 			mpi_ctrl |= FW2X_FW_CAP_PAUSE | FW2X_FW_CAP_ASYM_PAUSE;
 		else if (hw->fc.fc_tx)
@@ -718,6 +720,27 @@ aq_fw2x_led_control(struct aq_hw* hw, uint32_t onoff)
 	return (err);
 }
 
+/* Control-register EEE bits mirror the capability bits. */
+static int
+aq_fw2x_eee_set(struct aq_hw* hw, bool enable)
+{
+	uint64_t ctrl, want;
+
+	if ((hw->fw_caps & FW2X_CTRL_EEE_MASK) == 0)
+		return (ENOTSUP);
+
+	mtx_lock(&hw->fw_mtx);
+	ctrl = get_mpi_ctrl(hw);
+	want = ctrl & ~FW2X_CTRL_EEE_MASK;
+	if (enable)
+		want |= hw->fw_caps & FW2X_CTRL_EEE_MASK;
+	if (want != ctrl)
+		set_mpi_ctrl(hw, want);
+	mtx_unlock(&hw->fw_mtx);
+
+	return (0);
+}
+
 const struct aq_firmware_ops aq_fw2x_ops =
 {
 	.reset = aq_fw2x_reset,
@@ -732,6 +755,7 @@ const struct aq_firmware_ops aq_fw2x_ops =
 	.phy_reset = aq_fw2x_phy_reset,
 	.thermal_arm = aq_fw2x_thermal_arm,
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,
+	.eee_set = aq_fw2x_eee_set,
 
 	.led_control = aq_fw2x_led_control,
 };

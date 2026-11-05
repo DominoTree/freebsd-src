@@ -204,6 +204,30 @@ aq_thermal_apply(struct aq_dev *aq_dev)
 		    enable ? "armed" : "disarmed");
 }
 
+/* Converge the advertisement on the knob; a change renegotiates the link. */
+static void
+aq_eee_apply(struct aq_dev *aq_dev)
+{
+	struct aq_hw *hw = &aq_dev->hw;
+	bool enable;
+	int err;
+
+	if (hw->fw_ops->eee_set == NULL || aq_dev->reset_pending)
+		return;
+
+	enable = hw->eee_enabled;
+	err = hw->fw_ops->eee_set(hw, enable);
+	if (err == ENOTSUP || err == aq_dev->eee_err)
+		return;
+	aq_dev->eee_err = err;
+	if (err != 0)
+		device_printf(aq_dev->dev, "could not %s EEE, error %d\n",
+		    enable ? "advertise" : "withdraw", err);
+	else
+		device_printf(aq_dev->dev, "EEE %s\n",
+		    enable ? "advertised" : "withdrawn");
+}
+
 /* Recover after cooldown: A1 needs a PHY reset then re-init, A2 re-inits alone. */
 static void
 aq_thermal_poll(struct aq_dev *aq_dev)
@@ -419,6 +443,7 @@ aq_if_update_admin_status(if_ctx_t ctx)
 		return;
 	}
 
+	aq_eee_apply(aq_dev);
 	if (hw->fw_ops->get_phy_fault != NULL)
 		aq_thermal_poll(aq_dev);
 

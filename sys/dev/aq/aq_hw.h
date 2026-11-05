@@ -181,6 +181,7 @@ struct aq_hw {
 	enum aq_hw_irq_type irq_type;
 
 	struct aq_hw_fc_info fc;
+	bool eee_enabled;	/* advertise EEE */
 	uint16_t link_rate;
 	uint16_t link_speed;	/* last negotiated rate (for ITR moderation) */
 

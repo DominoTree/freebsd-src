@@ -48,6 +48,7 @@ static int aq2_fw_get_temp(struct aq_hw *hw, int *temp_mc);
 static int aq2_fw_get_thermal_limit(struct aq_hw *hw, int *limit_mc);
 static int aq2_fw_thermal_arm(struct aq_hw *hw, bool enable);
 static int aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot);
+static int aq2_fw_eee_set(struct aq_hw *hw, bool enable);
 
 /* Coherent OUT-window read, bracketed by the transaction id. */
 static int
@@ -256,11 +257,64 @@ aq2_fw_get_mac_addr(struct aq_hw *hw, uint8_t *mac)
 }
 
 /* No fw_mtx: the IN window is written only from iflib-serialised paths. */
+/* Link-option EEE bits for every rate the device supports; 0 means none. */
+static int
+aq2_fw_eee_options(struct aq_hw *hw, uint32_t *options)
+{
+	uint32_t caps;
+	int err;
+
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_DEVICE_LINK_CAPS_REG, &caps, sizeof(caps));
+	if (err != 0)
+		return (err);
+	*options = 0;
+	if (caps & AQ2_FW_INTERFACE_OUT_LINK_CAPS_EEE_100M)
+		*options |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE_100M;
+	if (caps & AQ2_FW_INTERFACE_OUT_LINK_CAPS_EEE_1G)
+		*options |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE_1G;
+	if (caps & AQ2_FW_INTERFACE_OUT_LINK_CAPS_EEE_2G5)
+		*options |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE_2G5;
+	if (caps & AQ2_FW_INTERFACE_OUT_LINK_CAPS_EEE_5G)
+		*options |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE_5G;
+	if (caps & AQ2_FW_INTERFACE_OUT_LINK_CAPS_EEE_10G)
+		*options |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE_10G;
+
+	return (0);
+}
+
+/* The F/W boots advertising EEE; a changed advertisement renegotiates. */
+static int
+aq2_fw_eee_set(struct aq_hw *hw, bool enable)
+{
+	uint32_t eee, v, want;
+	int err;
+
+	err = aq2_fw_eee_options(hw, &eee);
+	if (err != 0)
+		return (err);
+	if (eee == 0)
+		return (ENOTSUP);
+
+	mtx_lock(&hw->fw_mtx);
+	v = AQ_READ_REG(hw, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG);
+	want = v & ~AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE;
+	if (enable)
+		want |= eee;
+	if (want != v) {
+		AQ_WRITE_REG(hw, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG, want);
+		err = aq2_fw_wait_shared_ack(hw);
+	}
+	mtx_unlock(&hw->fw_mtx);
+
+	return (err);
+}
+
 static int
 aq2_fw_set_mode(struct aq_hw *hw, enum aq_hw_fw_mpi_state mode,
     enum aq_fw_link_speed speed)
 {
-	uint32_t v;
+	uint32_t v, eee;
 	int err;
 
 	v = AQ_READ_REG(hw, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG);
@@ -299,6 +353,10 @@ aq2_fw_set_mode(struct aq_hw *hw, enum aq_hw_fw_mpi_state mode,
 			v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_PAUSE_TX;
 		if (hw->fc.fc_rx)
 			v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_PAUSE_RX;
+
+		v &= ~AQ2_FW_INTERFACE_IN_LINK_OPTIONS_EEE;
+		if (hw->eee_enabled && aq2_fw_eee_options(hw, &eee) == 0)
+			v |= eee;
 
 		v |= AQ2_FW_INTERFACE_IN_LINK_OPTIONS_LINK_UP;
 	} else {
@@ -666,5 +724,6 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.phy_reset = NULL,	/* A2 clears thermal shutdown on its own reset */
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,
+	.eee_set = aq2_fw_eee_set,
 	.led_control = NULL,
 };
