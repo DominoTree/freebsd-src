@@ -97,6 +97,7 @@ struct aq_hw_stats {
 	uint32_t cprc;
 	uint32_t brc;	/* aggregate rx octets */
 	uint32_t btc;	/* aggregate tx octets */
+	bool restart;	/* F/W counters restarted since the last read */
 } __packed;
 
 union ip_addr {
@@ -219,6 +220,9 @@ struct aq_hw {
 
 	/* Atlantic 2: firmware statistics interface version (A0/B0). */
 	uint32_t aq2_iface;
+
+	/* Atlantic 2: the previous firmware statistics sample. */
+	uint32_t aq2_stats_last[32];
 
 	/* Atlantic 2: firmware banner already announced for this attach. */
 	bool fw_announced;
