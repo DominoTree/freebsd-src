@@ -534,6 +534,7 @@ aq_fw2x_get_phy_fault(struct aq_hw* hw, uint16_t* fault)
 #define AQ_MDIO_MMD_PMAPMD	0x01		/* PMA/PMD MMD */
 #define AQ_PHY_ID2_REG		0x0003		/* PMA/PMD Device Identifier 2 */
 
+#define AQ_PHY_MMD_PCS		0x03
 #define AQ_PHY_MMD_GLOBAL	0x1e
 #define AQ_PHY_RESET_REG	0x2681		/* 1E.2681.0 = PHY hard reset */
 #define  AQ_PHY_RESET		0x0001
@@ -719,6 +720,92 @@ aq_fw2x_led_control(struct aq_hw* hw, uint32_t onoff)
 	return (err);
 }
 
+#define AQ_PHY_MDIO_PROVISION_REG	0xc441
+#define  AQ_PHY_MDIO_MSW_FIRST		0x2000
+#define AQ_PHY_CRC8_ERRORS_REG		0xe810
+#define AQ_PHY_FRAMES_GOOD_REG		0xe812
+#define AQ_PHY_FRAMES_ERRORED_REG	0xe814
+#define AQ_PHY_LDPC_UNCORRECTED_REG	0xe820
+#define AQ_PHY_LDPC_CORRECTED_REG	0xe840		/* 4 pairs of words */
+#define AQ_PHY_SNR_MARGIN_REG		0x0085		/* 4 channels */
+#define AQ_PHY_SNR_MARGIN_MIN_REG	0x0089		/* 4 channels */
+#define AQ_PHY_SNR_ZERO			0x8000
+
+/* The first read clears the counter and latches the other word. */
+static int
+aq_fw2x_phy_counter(struct aq_hw *hw, uint16_t reg, bool msw_first,
+    uint32_t *val)
+{
+	uint16_t word[2];
+	int err, i, index;
+
+	err = AQ_HW_WAIT_FOR(reg_glb_cpu_sem_get(hw, AQ_FW_SM_MDIO) == 1U,
+	    10, 10000);
+	if (err != 0)
+		return (err);
+	for (i = 0; i < 2; i++) {
+		index = msw_first ? 1 - i : i;
+		err = aq_fw2x_mdio_op(hw, AQ_PHY_MMD_PCS, reg + index, 0, 0,
+		    &word[index]);
+		if (err != 0)
+			break;
+	}
+	reg_glb_cpu_sem_set(hw, 1U, AQ_FW_SM_MDIO);
+	if (err == 0)
+		*val = ((uint32_t)word[1] << 16) | word[0];
+	return (err);
+}
+
+static int
+aq_fw2x_get_phy_stats(struct aq_hw* hw, struct aq_hw_phy_stats* st)
+{
+	uint16_t v;
+	bool msw_first;
+	int err, i;
+
+	mtx_lock(&hw->fw_mtx);
+	aq_fw2x_phy_id_probe(hw);
+	err = aq_fw2x_phy_read(hw, AQ_PHY_MMD_GLOBAL,
+	    AQ_PHY_MDIO_PROVISION_REG, &v);
+	if (err == 0 && v == 0xffff)
+		err = ENXIO;
+	if (err != 0)
+		goto out;
+	msw_first = (v & AQ_PHY_MDIO_MSW_FIRST) != 0;
+	for (i = 0; i < 4; i++) {
+		err = aq_fw2x_phy_read(hw, AQ_MDIO_MMD_PMAPMD,
+		    AQ_PHY_SNR_MARGIN_REG + i, &v);
+		if (err != 0)
+			goto out;
+		st->snr_margin[i] = (int)v - AQ_PHY_SNR_ZERO;
+	}
+	for (i = 0; i < 4; i++) {
+		err = aq_fw2x_phy_read(hw, AQ_MDIO_MMD_PMAPMD,
+		    AQ_PHY_SNR_MARGIN_MIN_REG + i, &v);
+		if (err != 0)
+			goto out;
+		st->snr_margin_min[i] = (int)v - AQ_PHY_SNR_ZERO;
+	}
+	err = aq_fw2x_phy_counter(hw, AQ_PHY_CRC8_ERRORS_REG, msw_first,
+	    &st->crc8_errors);
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_FRAMES_GOOD_REG,
+		    msw_first, &st->frames_good);
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_FRAMES_ERRORED_REG,
+		    msw_first, &st->frames_errored);
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_LDPC_UNCORRECTED_REG,
+		    msw_first, &st->ldpc_uncorrected);
+	for (i = 0; err == 0 && i < 4; i++)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_LDPC_CORRECTED_REG + 2 * i,
+		    msw_first, &st->ldpc_corrected[i]);
+out:
+	mtx_unlock(&hw->fw_mtx);
+
+	return (err);
+}
+
 /*
  * F/W event log.  Register 0x320 publishes the end of an 8 KB ring in the
  * uP's address space; a control block of {tail, head, tail, size:used,
@@ -898,6 +985,7 @@ const struct aq_firmware_ops aq_fw2x_ops =
 	.thermal_arm = aq_fw2x_thermal_arm,
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,
 	.fw_log = aq_fw2x_fw_log,
+	.get_phy_stats = aq_fw2x_get_phy_stats,
 
 	.led_control = aq_fw2x_led_control,
 };
