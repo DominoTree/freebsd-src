@@ -536,6 +536,8 @@ aq_fw2x_get_phy_fault(struct aq_hw* hw, uint16_t* fault)
 #define AQ_MDIO_MMD_PMAPMD	0x01		/* PMA/PMD MMD */
 #define AQ_PHY_ID2_REG		0x0003		/* PMA/PMD Device Identifier 2 */
 
+#define AQ_PHY_MMD_PCS		0x03
+#define AQ_PHY_MMD_AN		0x07
 #define AQ_PHY_MMD_GLOBAL	0x1e
 #define AQ_PHY_RESET_REG	0x2681		/* 1E.2681.0 = PHY hard reset */
 #define  AQ_PHY_RESET		0x0001
@@ -743,6 +745,74 @@ aq_fw2x_eee_set(struct aq_hw* hw, bool enable)
 }
 
 /*
+ * PCS counters are saturating and clear on read: the LSW read latches the
+ * MSW, which must be read next.  SNR margins are offset binary, 0x8000 = 0.
+ */
+#define AQ_PHY_CRC8_ERRORS_REG		0xe810
+#define AQ_PHY_FRAMES_GOOD_REG		0xe812
+#define AQ_PHY_FRAMES_ERRORED_REG	0xe814
+#define AQ_PHY_LDPC_UNCORRECTED_REG	0xe820
+#define AQ_PHY_LDPC_CORRECTED_REG	0xe840		/* 4 pairs of words */
+#define AQ_PHY_SNR_MARGIN_REG		0x0085		/* 4 channels */
+#define AQ_PHY_SNR_MARGIN_MIN_REG	0x0089		/* 4 channels */
+#define AQ_PHY_SNR_ZERO			0x8000
+
+static int
+aq_fw2x_phy_counter(struct aq_hw* hw, uint16_t reg, uint32_t* val)
+{
+	uint16_t lsw, msw;
+	int err;
+
+	err = aq_fw2x_phy_read(hw, AQ_PHY_MMD_PCS, reg, &lsw);
+	if (err == 0)
+		err = aq_fw2x_phy_read(hw, AQ_PHY_MMD_PCS, reg + 1, &msw);
+	if (err == 0)
+		*val = ((uint32_t)msw << 16) | lsw;
+	return (err);
+}
+
+static int
+aq_fw2x_get_phy_stats(struct aq_hw* hw, struct aq_hw_phy_stats* st)
+{
+	uint16_t v;
+	int err, i;
+
+	mtx_lock(&hw->fw_mtx);
+	aq_fw2x_phy_id_probe(hw);
+	err = aq_fw2x_phy_read(hw, AQ_PHY_MMD_AN, 0xc810, &v);
+	if (err == 0 && v == 0xffff)
+		err = ENXIO;
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_CRC8_ERRORS_REG,
+		    &st->crc8_errors);
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_FRAMES_GOOD_REG,
+		    &st->frames_good);
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_FRAMES_ERRORED_REG,
+		    &st->frames_errored);
+	if (err == 0)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_LDPC_UNCORRECTED_REG,
+		    &st->ldpc_uncorrected);
+	for (i = 0; err == 0 && i < 4; i++)
+		err = aq_fw2x_phy_counter(hw, AQ_PHY_LDPC_CORRECTED_REG + 2 * i,
+		    &st->ldpc_corrected[i]);
+	for (i = 0; err == 0 && i < 4; i++) {
+		err = aq_fw2x_phy_read(hw, AQ_MDIO_MMD_PMAPMD,
+		    AQ_PHY_SNR_MARGIN_REG + i, &v);
+		st->snr_margin[i] = (int)v - AQ_PHY_SNR_ZERO;
+	}
+	for (i = 0; err == 0 && i < 4; i++) {
+		err = aq_fw2x_phy_read(hw, AQ_MDIO_MMD_PMAPMD,
+		    AQ_PHY_SNR_MARGIN_MIN_REG + i, &v);
+		st->snr_margin_min[i] = (int)v - AQ_PHY_SNR_ZERO;
+	}
+	mtx_unlock(&hw->fw_mtx);
+
+	return (err);
+}
+
+/*
  * F/W event log.  Register 0x320 publishes the end of an 8 KB ring in the
  * uP's address space; a control block of {tail, head, tail, size:used,
  * flags, base} precedes the ring, the tails at the base until the first
@@ -936,6 +1006,7 @@ const struct aq_firmware_ops aq_fw2x_ops =
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,
 	.eee_set = aq_fw2x_eee_set,
 	.fw_log = aq_fw2x_fw_log,
+	.get_phy_stats = aq_fw2x_get_phy_stats,
 
 	.led_control = aq_fw2x_led_control,
 };

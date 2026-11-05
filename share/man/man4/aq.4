@@ -101,7 +101,23 @@ disconnect, advertisement change, autonegotiation restart and rate change
 it handled, as far back as its ring holds.
 The firmware's record of the disconnect is also appended to the driver's
 link down message.
+.It Va phy.crc8_errors , Va phy.frames_good , Va phy.frames_errored
+10GBASE-T PCS frame counters, cumulative since attach.
+.It Va phy.ldpc_uncorrected , Va phy.ldpc_corrected_1 ... phy.ldpc_corrected_4
+LDPC frames the PHY could not correct, and those it corrected after one to
+four decode iterations.
+.It Va phy.snr_margin_a ... Va phy.snr_margin_d
+Each pair's SNR margin above what a 10^-12 bit error rate needs, in 0.1 dB.
+.It Va phy.snr_margin_min_a ... Va phy.snr_margin_min_d
+The same margins at their lowest since the link came up.
 .El
+.Pp
+The
+.Va phy
+variables exist only where the driver reaches the PHY itself, Atlantic 1
+adapters with a copper PHY; Atlantic 2 firmware publishes no equivalent.
+They belong to the 10GBASE-T PCS and PMA, so they advance at 10G, 5G and
+2.5G and stand still at 1G and 100M, where another block carries the link.
 .Pp
 The following variable controls the PHY thermal shutdown.
 It is present only on adapters whose firmware reports a PHY temperature

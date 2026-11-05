@@ -44,6 +44,7 @@
 #include <sys/module.h>
 #include <sys/rman.h>
 #include <sys/sbuf.h>
+#include <sys/ctype.h>
 #include <sys/socket.h>
 #include <sys/sysctl.h>
 
@@ -1489,7 +1490,7 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 	struct sysctl_oid_list  *child = SYSCTL_CHILDREN(tree);
 	struct aq_stats *stats = &softc->curr_stats;
 	struct sysctl_oid       *stat_node, *queue_node, *thermal_node;
-	struct sysctl_oid       *eee_node;
+	struct sysctl_oid       *eee_node, *phy_node;
 	struct sysctl_oid_list  *stat_list, *queue_list;
 	uint32_t                link_up, link_down;
 	int                     temp_mc;
@@ -1547,6 +1548,55 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 		SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "fw_log",
 		    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, softc, 0,
 		    aq_sysctl_fw_log, "A", "Firmware event log, oldest first");
+
+	/* Only a PHY the driver reaches over MDIO answers; the read clears. */
+	if (softc->hw.fw_ops != NULL &&
+	    softc->hw.fw_ops->get_phy_stats != NULL &&
+	    softc->hw.fw_ops->get_phy_stats(&softc->hw,
+	    &softc->phy_stats) == 0) {
+		static const struct { const char *name, *desc; } cnt[] = {
+		    { "crc8_errors", "PCS CRC-8 errors" },
+		    { "frames_good", "PCS frames received intact" },
+		    { "frames_errored", "PCS frames received in error" },
+		    { "ldpc_uncorrected", "LDPC frames not corrected" },
+		    { "ldpc_corrected_1",
+		      "LDPC frames corrected in one iteration" },
+		    { "ldpc_corrected_2",
+		      "LDPC frames corrected in two iterations" },
+		    { "ldpc_corrected_3",
+		      "LDPC frames corrected in three iterations" },
+		    { "ldpc_corrected_4",
+		      "LDPC frames corrected in four iterations" },
+		};
+		static const char pair[] = "abcd";
+		struct sysctl_oid_list *phy_list;
+		char name[24], desc[48];
+		int i;
+
+		softc->phy_stats_ok = true;
+		phy_node = SYSCTL_ADD_NODE(ctx, child, OID_AUTO, "phy",
+		    CTLFLAG_RD | CTLFLAG_MPSAFE, NULL, "PHY line quality");
+		phy_list = SYSCTL_CHILDREN(phy_node);
+		for (i = 0; i < 8; i++)
+			SYSCTL_ADD_UQUAD(ctx, phy_list, OID_AUTO, cnt[i].name,
+			    CTLFLAG_RD, &softc->phy_counters[i], cnt[i].desc);
+		for (i = 0; i < 4; i++) {
+			snprintf(name, sizeof(name), "snr_margin_%c", pair[i]);
+			snprintf(desc, sizeof(desc),
+			    "Pair %c SNR margin, 0.1 dB", toupper(pair[i]));
+			SYSCTL_ADD_S16(ctx, phy_list, OID_AUTO, name,
+			    CTLFLAG_RD, &softc->phy_stats.snr_margin[i], 0,
+			    desc);
+			snprintf(name, sizeof(name), "snr_margin_min_%c",
+			    pair[i]);
+			snprintf(desc, sizeof(desc),
+			    "Pair %c SNR margin minimum since link up, 0.1 dB",
+			    toupper(pair[i]));
+			SYSCTL_ADD_S16(ctx, phy_list, OID_AUTO, name,
+			    CTLFLAG_RD, &softc->phy_stats.snr_margin_min[i], 0,
+			    desc);
+		}
+	}
 
 	/* Only some firmware interface versions count link transitions. */
 	if (softc->hw.fw_ops != NULL &&

@@ -106,6 +106,9 @@ struct aq_firmware_ops
 	int (*fw_log)(struct aq_hw* hw, enum aq_fw_log_mode mode,
 	    aq_fw_log_emit_t *emit, void *arg);
 
+	/* Reads the PHY counters, clearing them, and the SNR margins. */
+	int (*get_phy_stats)(struct aq_hw* hw, struct aq_hw_phy_stats* st);
+
 	int (*led_control)(struct aq_hw* hw, uint32_t mode);
 };
 

@@ -169,6 +169,17 @@ struct aq_hw_link_info {
 	uint8_t state;
 };
 
+/* 10GBASE-T PCS counters since the previous read and PMA SNR margins. */
+struct aq_hw_phy_stats {
+	uint32_t crc8_errors;
+	uint32_t frames_good;
+	uint32_t frames_errored;
+	uint32_t ldpc_uncorrected;
+	uint32_t ldpc_corrected[4];	/* by decode iterations needed */
+	int16_t snr_margin[4];		/* per pair, 0.1 dB */
+	int16_t snr_margin_min[4];	/* since link up, 0.1 dB */
+};
+
 struct aq_hw {
 	void *aq_dev;
 	device_t dev;
