@@ -97,6 +97,7 @@ struct aq_hw_stats {
 	uint32_t cprc;
 	uint32_t brc;	/* aggregate rx octets */
 	uint32_t btc;	/* aggregate tx octets */
+	bool restart;	/* F/W counters restarted since the last read */
 } __packed;
 
 union ip_addr {
@@ -138,6 +139,55 @@ struct aq_hw_fw_mbox {
 	int error;
 	struct aq_fw1x_mbox_stats stats;
 } __packed;
+
+/* A2 firmware stats; layout depends on interface version. */
+struct aq2_fw_statistics_a0 {
+	uint32_t link_up;
+	uint32_t link_down;
+	uint64_t tx_unicast_octets;
+	uint64_t tx_multicast_octets;
+	uint64_t tx_broadcast_octets;
+	uint64_t rx_unicast_octets;
+	uint64_t rx_multicast_octets;
+	uint64_t rx_broadcast_octets;
+	uint32_t tx_unicast_frames;
+	uint32_t tx_multicast_frames;
+	uint32_t tx_broadcast_frames;
+	uint32_t tx_errors;
+	uint32_t rx_unicast_frames;
+	uint32_t rx_multicast_frames;
+	uint32_t rx_broadcast_frames;
+	uint32_t rx_dropped_frames;
+	uint32_t rx_errors;
+	uint32_t tx_good_frames;
+	uint32_t rx_good_frames;
+	uint32_t reserved1;
+	uint32_t main_loop_cycles;
+	uint32_t reserved2;
+};
+
+struct aq2_fw_statistics_b0 {
+	uint64_t rx_good_octets;
+	uint64_t rx_pause_frames;
+	uint64_t rx_good_frames;
+	uint64_t rx_errors;
+	uint64_t rx_unicast_frames;
+	uint64_t rx_multicast_frames;
+	uint64_t rx_broadcast_frames;
+	uint64_t tx_good_octets;
+	uint64_t tx_pause_frames;
+	uint64_t tx_good_frames;
+	uint64_t tx_errors;
+	uint64_t tx_unicast_frames;
+	uint64_t tx_multicast_frames;
+	uint64_t tx_broadcast_frames;
+	uint32_t main_loop_cycles;
+} __packed;
+
+union aq2_fw_statistics {
+	struct aq2_fw_statistics_a0 a0;
+	struct aq2_fw_statistics_b0 b0;
+};
 
 struct aq_hw_fw_version {
 	union {
@@ -241,6 +291,9 @@ struct aq_hw {
 
 	/* Atlantic 2: base row added to every action-resolver-table index. */
 	uint32_t art_filter_base_index;
+
+	/* Atlantic 2: the previous firmware statistics sample. */
+	union aq2_fw_statistics aq2_stats_last;
 
 	/* Atlantic 2: firmware statistics interface version (A0/B0). */
 	uint32_t aq2_iface;

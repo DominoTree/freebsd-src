@@ -395,65 +395,25 @@ aq2_fw_get_link_info(struct aq_hw *hw, struct aq_hw_link_info *info)
 	return (0);
 }
 
-/* A2 firmware stats; layout depends on interface version. */
-struct aq2_fw_statistics_a0 {
-	uint32_t link_up;
-	uint32_t link_down;
-	uint64_t tx_unicast_octets;
-	uint64_t tx_multicast_octets;
-	uint64_t tx_broadcast_octets;
-	uint64_t rx_unicast_octets;
-	uint64_t rx_multicast_octets;
-	uint64_t rx_broadcast_octets;
-	uint32_t tx_unicast_frames;
-	uint32_t tx_multicast_frames;
-	uint32_t tx_broadcast_frames;
-	uint32_t tx_errors;
-	uint32_t rx_unicast_frames;
-	uint32_t rx_multicast_frames;
-	uint32_t rx_broadcast_frames;
-	uint32_t rx_dropped_frames;
-	uint32_t rx_errors;
-	uint32_t tx_good_frames;
-	uint32_t rx_good_frames;
-	uint32_t reserved1;
-	uint32_t main_loop_cycles;
-	uint32_t reserved2;
-};
-
-struct aq2_fw_statistics_b0 {
-	uint64_t rx_good_octets;
-	uint64_t rx_pause_frames;
-	uint64_t rx_good_frames;
-	uint64_t rx_errors;
-	uint64_t rx_unicast_frames;
-	uint64_t rx_multicast_frames;
-	uint64_t rx_broadcast_frames;
-	uint64_t tx_good_octets;
-	uint64_t tx_pause_frames;
-	uint64_t tx_good_frames;
-	uint64_t tx_errors;
-	uint64_t tx_unicast_frames;
-	uint64_t tx_multicast_frames;
-	uint64_t tx_broadcast_frames;
-	uint32_t main_loop_cycles;
-} __packed;
-
-union aq2_fw_statistics {
-	struct aq2_fw_statistics_a0 a0;
-	struct aq2_fw_statistics_b0 b0;
-};
+/* Allow for wraps of A0's 32-bit counters. */
+#define AQ2_STAT(dst, src) do {						\
+	if (cur.src < last->src &&					\
+	    (sizeof(cur.src) == sizeof(uint64_t) ||			\
+	    last->src - cur.src < (1U << 31)))				\
+		stats->restart = true;					\
+	stats->dst = cur.src;						\
+} while (0)
 
 static int
 aq2_fw_get_stats(struct aq_hw *hw, struct aq_hw_stats *stats)
 {
-	union aq2_fw_statistics u;
+	union aq2_fw_statistics cur, *last = &hw->aq2_stats_last;
 	int err;
 
 	memset(stats, 0, sizeof(*stats));
 
 	err = aq2_fw_interface_buffer_read(hw, AQ2_FW_INTERFACE_OUT_STATS_REG,
-	    (uint32_t *)&u, sizeof(u));
+	    (uint32_t *)&cur, sizeof(cur));
 	if (err != 0) {
 		trace_error(hw, dbg_fw,
 		    "aq2> statistics read FAILED, error %d", err);
@@ -461,44 +421,48 @@ aq2_fw_get_stats(struct aq_hw *hw, struct aq_hw_stats *stats)
 	}
 
 	if (hw->aq2_iface == AQ2_FW_INTERFACE_OUT_VERSION_IFACE_VER_A0) {
-		stats->uprc = u.a0.rx_unicast_frames;
-		stats->mprc = u.a0.rx_multicast_frames;
-		stats->bprc = u.a0.rx_broadcast_frames;
-		stats->erpr = u.a0.rx_errors;
-		stats->ubrc = u.a0.rx_unicast_octets;
-		stats->mbrc = u.a0.rx_multicast_octets;
-		stats->bbrc = u.a0.rx_broadcast_octets;
-		stats->prc = u.a0.rx_good_frames;
-		stats->uptc = u.a0.tx_unicast_frames;
-		stats->mptc = u.a0.tx_multicast_frames;
-		stats->bptc = u.a0.tx_broadcast_frames;
-		stats->erpt = u.a0.tx_errors;
-		stats->ubtc = u.a0.tx_unicast_octets;
-		stats->mbtc = u.a0.tx_multicast_octets;
-		stats->bbtc = u.a0.tx_broadcast_octets;
-		stats->ptc = u.a0.tx_good_frames;
+		AQ2_STAT(uprc, a0.rx_unicast_frames);
+		AQ2_STAT(mprc, a0.rx_multicast_frames);
+		AQ2_STAT(bprc, a0.rx_broadcast_frames);
+		AQ2_STAT(erpr, a0.rx_errors);
+		AQ2_STAT(ubrc, a0.rx_unicast_octets);
+		AQ2_STAT(mbrc, a0.rx_multicast_octets);
+		AQ2_STAT(bbrc, a0.rx_broadcast_octets);
+		AQ2_STAT(prc, a0.rx_good_frames);
+		AQ2_STAT(uptc, a0.tx_unicast_frames);
+		AQ2_STAT(mptc, a0.tx_multicast_frames);
+		AQ2_STAT(bptc, a0.tx_broadcast_frames);
+		AQ2_STAT(erpt, a0.tx_errors);
+		AQ2_STAT(ubtc, a0.tx_unicast_octets);
+		AQ2_STAT(mbtc, a0.tx_multicast_octets);
+		AQ2_STAT(bbtc, a0.tx_broadcast_octets);
+		AQ2_STAT(ptc, a0.tx_good_frames);
 	} else if (hw->aq2_iface == AQ2_FW_INTERFACE_OUT_VERSION_IFACE_VER_B0) {
 		/* B0 reports aggregate octets only; per-cast stays zero. */
-		stats->brc = u.b0.rx_good_octets;
-		stats->btc = u.b0.tx_good_octets;
-		stats->uprc = u.b0.rx_unicast_frames;
-		stats->mprc = u.b0.rx_multicast_frames;
-		stats->bprc = u.b0.rx_broadcast_frames;
-		stats->erpr = u.b0.rx_errors;
-		stats->prc = u.b0.rx_good_frames;
-		stats->uptc = u.b0.tx_unicast_frames;
-		stats->mptc = u.b0.tx_multicast_frames;
-		stats->bptc = u.b0.tx_broadcast_frames;
-		stats->erpt = u.b0.tx_errors;
-		stats->ptc = u.b0.tx_good_frames;
+		AQ2_STAT(brc, b0.rx_good_octets);
+		AQ2_STAT(btc, b0.tx_good_octets);
+		AQ2_STAT(uprc, b0.rx_unicast_frames);
+		AQ2_STAT(mprc, b0.rx_multicast_frames);
+		AQ2_STAT(bprc, b0.rx_broadcast_frames);
+		AQ2_STAT(erpr, b0.rx_errors);
+		AQ2_STAT(prc, b0.rx_good_frames);
+		AQ2_STAT(uptc, b0.tx_unicast_frames);
+		AQ2_STAT(mptc, b0.tx_multicast_frames);
+		AQ2_STAT(bptc, b0.tx_broadcast_frames);
+		AQ2_STAT(erpt, b0.tx_errors);
+		AQ2_STAT(ptc, b0.tx_good_frames);
 	} else {
 		trace_warn(hw, dbg_fw,
 		    "aq2> unknown F/W interface version %u, no statistics",
 		    hw->aq2_iface);
 	}
+	if (stats->restart)
+		trace(hw, dbg_fw, "aq2> statistics restarted");
+	*last = cur;
 
 	return (0);
 }
+#undef AQ2_STAT
 
 /* Only the A0 interface layout carries the link transition counters. */
 static int
