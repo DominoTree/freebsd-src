@@ -61,6 +61,13 @@ aq_update_hw_stats(struct aq_dev *aq_dev)
 	if (aq_hw_mpi_read_stats(hw, &stats) != 0)
 		return (0);
 
+	/* The hardware drop count does not restart with the F/W counters. */
+	if (stats.restart) {
+		aq_dev->last_stats = (struct aq_hw_stats){
+			.dpc = aq_dev->last_stats.dpc,
+		};
+	}
+
 #define AQ_SDELTA(_N_) do { \
 	aq_dev->curr_stats._N_ += stats._N_ - aq_dev->last_stats._N_; \
 } while (0)
