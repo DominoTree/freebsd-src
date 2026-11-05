@@ -240,6 +240,27 @@ aq_fw_log_disconnect(void *arg, const char *text)
 		record[0] = '\0';
 }
 
+/* Completed PCS counters have cleared even if a later read failed. */
+static void
+aq_phy_stats_poll(struct aq_dev *aq_dev)
+{
+	struct aq_hw *hw = &aq_dev->hw;
+	struct aq_hw_phy_stats st = { 0 };
+	int err, i;
+
+	if (!aq_dev->phy_stats_ok)
+		return;
+	err = hw->fw_ops->get_phy_stats(hw, &st);
+	aq_dev->phy_counters[0] += st.crc8_errors;
+	aq_dev->phy_counters[1] += st.frames_good;
+	aq_dev->phy_counters[2] += st.frames_errored;
+	aq_dev->phy_counters[3] += st.ldpc_uncorrected;
+	for (i = 0; i < 4; i++)
+		aq_dev->phy_counters[4 + i] += st.ldpc_corrected[i];
+	if (err == 0)
+		aq_dev->phy_stats = st;
+}
+
 /* Recover after cooldown: A1 needs a PHY reset then re-init, A2 re-inits alone. */
 static void
 aq_thermal_poll(struct aq_dev *aq_dev)
@@ -466,6 +487,7 @@ aq_if_update_admin_status(if_ctx_t ctx)
 		aq_thermal_poll(aq_dev);
 
 	aq_update_hw_stats(aq_dev);
+	aq_phy_stats_poll(aq_dev);
 }
 
 /**************************************************************************/
