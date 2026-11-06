@@ -473,6 +473,8 @@ struct iflib_txq {
 	struct callout	ift_timer;
 #ifdef DEV_NETMAP
 	struct callout	ift_netmap_timer;
+	qidx_t		ift_nm_pidx;
+	qidx_t		*ift_nm_slot;
 #endif /* DEV_NETMAP */
 
 	if_txsd_vec_t	ift_sds;
@@ -1143,6 +1145,41 @@ netmap_fl_refill(iflib_rxq_t rxq, struct netmap_kring *kring, bool init)
 
 #define NETMAP_TX_TIMER_US	90
 
+static u_int
+iflib_netmap_tx_avail(iflib_txq_t txq)
+{
+	u_int inuse;
+
+	inuse = txq->ift_nm_pidx - txq->ift_cidx_processed;
+	if (txq->ift_nm_pidx < txq->ift_cidx_processed)
+		inuse += txq->ift_size;
+	return (txq->ift_size - inuse);
+}
+
+/*
+ * Slots in the packet at nm_i if the NIC ring has room for it, 0 if not
+ * yet, or minus the slot count if it can never fit.
+ */
+static int
+iflib_netmap_tx_room(struct netmap_kring *kring, iflib_txq_t txq,
+    u_int nm_i, u_int head)
+{
+	struct netmap_ring *ring = kring->ring;
+	u_int const lim = kring->nkr_num_slots - 1;
+	u_int need, nslots;
+
+	for (nslots = 1; ring->slot[nm_i].flags & NS_MOREFRAG; nslots++) {
+		nm_i = nm_next(nm_i, lim);
+		if (nm_i == head)
+			return (0);
+	}
+	need = nslots + 2 + txq->ift_pad;
+	if (need >= txq->ift_size ||
+	    nslots > txq->ift_ctx->ifc_softc_ctx.isc_tx_nsegments)
+		return (-(int)nslots);
+	return (iflib_netmap_tx_avail(txq) >= need ? (int)nslots : 0);
+}
+
 /*
  * Reconcile kernel and user view of the transmit ring.
  *
@@ -1168,7 +1205,7 @@ iflib_netmap_txsync(struct netmap_kring *kring, int flags)
 	u_int const lim = kring->nkr_num_slots - 1;
 	u_int const head = kring->rhead;
 	struct if_pkt_info pi;
-	int tx_pkts = 0, tx_bytes = 0;
+	int tx_pkts = 0, tx_bytes = 0, tx_errors = 0;
 
 	/*
 	 * interrupts on every tx packet are expensive so request
@@ -1207,7 +1244,9 @@ iflib_netmap_txsync(struct netmap_kring *kring, int flags)
 	nm_i = kring->nr_hwcur;
 	if (nm_i != head) {	/* we have new packets to send */
 		uint32_t pkt_len = 0, seg_idx = 0;
-		int nic_i_start = -1, flags = 0;
+		int nm_i_start = -1, flags = 0, pkt_slots = 0;
+		bool pkt_drop = false, pkt_end;
+		qidx_t d, ndesc;
 		memset(&pi, 0, sizeof(pi));
 		pi.ipi_segs = txq->ift_segs;
 		pi.ipi_qsidx = kring->ring_id;
@@ -1224,42 +1263,74 @@ iflib_netmap_txsync(struct netmap_kring *kring, int flags)
 			uint64_t paddr;
 			void *addr = PNMB(na, slot, &paddr);
 
-			flags |= (slot->flags & NS_REPORT ||
-				nic_i == 0 || nic_i == report_frequency) ?
-				IPI_TX_INTR : 0;
-
 			/*
-			 * If this is the first packet fragment, save the
-			 * index of the first NIC slot for later.
+			 * If this is the first packet fragment, check that
+			 * the NIC ring has room and save its slot for later.
 			 */
-			if (nic_i_start < 0)
-				nic_i_start = nic_i;
+			if (nm_i_start < 0) {
+				pkt_slots = iflib_netmap_tx_room(kring, txq,
+				    nm_i, head);
+				if (pkt_slots == 0 &&
+				    iflib_tx_credits_update(ctx, txq) != 0)
+					pkt_slots = iflib_netmap_tx_room(kring,
+					    txq, nm_i, head);
+				if (pkt_slots == 0)
+					break;
+				pkt_drop = pkt_slots < 0;
+				if (pkt_drop)
+					pkt_slots = -pkt_slots;
+				nm_i_start = nm_i;
+				/* the ring may not fit another packet after it */
+				if (txq->ift_rs_pending >= report_frequency ||
+				    iflib_netmap_tx_avail(txq) < pkt_slots +
+				    2 * (txq->ift_pad + 2) +
+				    ctx->ifc_softc_ctx.isc_tx_nsegments)
+					flags |= IPI_TX_INTR;
+			}
+			if (slot->flags & NS_REPORT)
+				flags |= IPI_TX_INTR;
 
-			pi.ipi_segs[seg_idx].ds_addr = paddr + offset;
-			pi.ipi_segs[seg_idx].ds_len = len;
-			if (len) {
+			if (len && !pkt_drop) {
+				pi.ipi_segs[seg_idx].ds_addr = paddr + offset;
+				pi.ipi_segs[seg_idx].ds_len = len;
 				pkt_len += len;
 				seg_idx++;
 			}
 
-			if (!(slot->flags & NS_MOREFRAG)) {
+			pkt_end = --pkt_slots == 0;
+			if (pkt_end && !pkt_drop) {
 				pi.ipi_len = pkt_len;
 				pi.ipi_nsegs = seg_idx;
-				pi.ipi_pidx = nic_i_start;
+				pi.ipi_pidx = txq->ift_nm_pidx;
+				pi.ipi_new_pidx = pi.ipi_pidx;
 				pi.ipi_ndescs = 0;
 				pi.ipi_flags = flags;
 
 				/* Prepare the NIC TX ring. */
-				ctx->isc_txd_encap(ctx->ifc_softc, &pi);
+				if (ctx->isc_txd_encap(ctx->ifc_softc, &pi) != 0)
+					pkt_drop = true;
+			}
+			if (pkt_end && !pkt_drop) {
 				DBG_COUNTER_INC(tx_encap);
+				/* Map each descriptor to the packet. */
+				for (d = pi.ipi_pidx, ndesc = 0; d != pi.ipi_new_pidx;
+				    ndesc++, d = (d + 1) % txq->ift_size)
+					txq->ift_nm_slot[d] = nm_i_start;
+				txq->ift_nm_pidx = pi.ipi_new_pidx;
+				if (flags & IPI_TX_INTR)
+					txq->ift_rs_pending = 0;
+				else
+					txq->ift_rs_pending += ndesc;
 
 				/* Update transmit counters */
 				tx_bytes += pi.ipi_len;
 				tx_pkts++;
-
+			} else if (pkt_end)
+				tx_errors++;
+			if (pkt_end) {
 				/* Reinit per-packet info for the next one. */
 				flags = seg_idx = pkt_len = 0;
-				nic_i_start = -1;
+				nm_i_start = -1;
 			}
 
 			/* prefetch for next round */
@@ -1289,8 +1360,9 @@ iflib_netmap_txsync(struct netmap_kring *kring, int flags)
 		bus_dmamap_sync(txq->ift_ifdi->idi_tag, txq->ift_ifdi->idi_map,
 		    BUS_DMASYNC_PREREAD | BUS_DMASYNC_PREWRITE);
 
-		/* (re)start the tx unit up to slot nic_i (excluded) */
-		ctx->isc_txd_flush(ctx->ifc_softc, txq->ift_id, nic_i);
+		/* (re)start the tx unit up to the producer (excluded) */
+		ctx->isc_txd_flush(ctx->ifc_softc, txq->ift_id,
+		    txq->ift_nm_pidx);
 	}
 
 	/*
@@ -1301,11 +1373,12 @@ iflib_netmap_txsync(struct netmap_kring *kring, int flags)
 	 * trigger a per-tx-queue timer to try again later.
 	 */
 	if (kring->nr_hwtail != nm_prev(kring->nr_hwcur, lim)) {
-		if (iflib_tx_credits_update(ctx, txq)) {
-			/* some tx completed, increment avail */
-			nic_i = txq->ift_cidx_processed;
-			kring->nr_hwtail = nm_prev(netmap_idx_n2k(kring, nic_i), lim);
-		}
+		iflib_tx_credits_update(ctx, txq);
+		nic_i = txq->ift_cidx_processed;
+		if (nic_i == txq->ift_nm_pidx)
+			kring->nr_hwtail = nm_prev(kring->nr_hwcur, lim);
+		else
+			kring->nr_hwtail = nm_prev(txq->ift_nm_slot[nic_i], lim);
 	}
 
 	if (!(ctx->ifc_flags & IFC_NETMAP_TX_IRQ))
@@ -1318,6 +1391,8 @@ iflib_netmap_txsync(struct netmap_kring *kring, int flags)
 
 	if_inc_counter(ifp, IFCOUNTER_OBYTES, tx_bytes);
 	if_inc_counter(ifp, IFCOUNTER_OPACKETS, tx_pkts);
+	if (tx_errors != 0)
+		if_inc_counter(ifp, IFCOUNTER_OERRORS, tx_errors);
 
 	return (0);
 }
@@ -1511,6 +1586,8 @@ iflib_netmap_txq_init(if_ctx_t ctx, iflib_txq_t txq)
 	slot = netmap_reset(na, NR_TX, txq->ift_id, 0);
 	if (slot == NULL)
 		return (0);
+	txq->ift_nm_pidx = 0;
+	txq->ift_rs_pending = txq->ift_size;
 	for (int i = 0; i < ctx->ifc_softc_ctx.isc_ntxd[0]; i++) {
 		/*
 		 * In netmap mode, set the map for the packet buffer.
@@ -1928,6 +2005,14 @@ iflib_txsd_alloc(iflib_txq_t txq)
 			goto fail;
 		}
 	}
+#ifdef DEV_NETMAP
+	if (!(txq->ift_nm_slot = malloc(sizeof(qidx_t) *
+	    scctx->isc_ntxd[txq->ift_br_offset], M_IFLIB, M_NOWAIT | M_ZERO))) {
+		device_printf(dev, "Unable to allocate netmap TX slot map\n");
+		err = ENOMEM;
+		goto fail;
+	}
+#endif
 	txq->ift_sds.ifsd_m_deferb = txq->ift_sds.ifsd_m_defer;
 	/*
 	 * Create the DMA maps for TX buffers.
@@ -2050,6 +2135,12 @@ iflib_txq_destroy(iflib_txq_t txq)
 		free(txq->ift_sds.ifsd_m_defer, M_IFLIB);
 		txq->ift_sds.ifsd_m_defer = NULL;
 	}
+#ifdef DEV_NETMAP
+	if (txq->ift_nm_slot != NULL) {
+		free(txq->ift_nm_slot, M_IFLIB);
+		txq->ift_nm_slot = NULL;
+	}
+#endif
 	if (txq->ift_buf_tag != NULL) {
 		bus_dma_tag_destroy(txq->ift_buf_tag);
 		txq->ift_buf_tag = NULL;
