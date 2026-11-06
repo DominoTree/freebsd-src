@@ -11440,6 +11440,7 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
                       &sc->def_sb_dma, "default status block") != 0) {
         /* XXX */
         bus_dma_tag_destroy(sc->parent_dma_tag);
+        sc->parent_dma_tag = NULL;
         return (1);
     }
 
@@ -11455,6 +11456,7 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
         bxe_dma_free(sc, &sc->def_sb_dma);
         sc->def_sb = NULL;
         bus_dma_tag_destroy(sc->parent_dma_tag);
+        sc->parent_dma_tag = NULL;
         return (1);
     }
 
@@ -11472,6 +11474,7 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
         bxe_dma_free(sc, &sc->def_sb_dma);
         sc->def_sb = NULL;
         bus_dma_tag_destroy(sc->parent_dma_tag);
+        sc->parent_dma_tag = NULL;
         return (1);
     }
 
@@ -11491,6 +11494,7 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
         bxe_dma_free(sc, &sc->def_sb_dma);
         sc->def_sb = NULL;
         bus_dma_tag_destroy(sc->parent_dma_tag);
+        sc->parent_dma_tag = NULL;
         return (1);
     }
 
@@ -11512,6 +11516,7 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
         bxe_dma_free(sc, &sc->def_sb_dma);
         sc->def_sb = NULL;
         bus_dma_tag_destroy(sc->parent_dma_tag);
+        sc->parent_dma_tag = NULL;
         return (1);
     }
 
@@ -11531,6 +11536,7 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
         bxe_dma_free(sc, &sc->def_sb_dma);
         sc->def_sb = NULL;
         bus_dma_tag_destroy(sc->parent_dma_tag);
+        sc->parent_dma_tag = NULL;
         return (1);
     }
 
