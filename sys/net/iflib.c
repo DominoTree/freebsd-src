@@ -7967,12 +7967,19 @@ static void
 iflib_debugnet_init(if_t ifp, int *nrxr, int *ncl, int *clsize)
 {
 	if_ctx_t ctx;
+	iflib_fl_t fl;
+	int i;
 
 	ctx = if_getsoftc(ifp);
 	CTX_LOCK(ctx);
 	*nrxr = NRXQSETS(ctx);
-	*ncl = ctx->ifc_rxqs[0].ifr_fl->ifl_size;
-	*clsize = ctx->ifc_rxqs[0].ifr_fl->ifl_buf_size;
+	*ncl = 0;
+	*clsize = 0;
+	for (i = 0, fl = ctx->ifc_rxqs[0].ifr_fl; i < ctx->ifc_rxqs[0].ifr_nfl;
+	    i++, fl++) {
+		*ncl += fl->ifl_size;
+		*clsize = MAX(*clsize, fl->ifl_buf_size);
+	}
 	CTX_UNLOCK(ctx);
 }
 
@@ -7993,7 +8000,7 @@ iflib_debugnet_event(if_t ifp, enum debugnet_ev event)
 		for (i = 0; i < scctx->isc_nrxqsets; i++) {
 			rxq = &ctx->ifc_rxqs[i];
 			for (j = 0; j < rxq->ifr_nfl; j++) {
-				fl = rxq->ifr_fl;
+				fl = &rxq->ifr_fl[j];
 				fl->ifl_zone = m_getzone(fl->ifl_buf_size);
 			}
 		}
