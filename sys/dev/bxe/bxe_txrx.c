@@ -387,7 +387,7 @@ bxe_rx_cqe_deliverable(union eth_rx_cqe *cqe)
 
 	cqe_fp_type = cqe->fast_path_cqe.type_error_flags &
 	    ETH_FAST_PATH_RX_CQE_TYPE;
-	return (CQE_TYPE_FAST(cqe_fp_type));
+	return (CQE_TYPE_FAST(cqe_fp_type) || CQE_TYPE_STOP(cqe_fp_type));
 }
 
 static uint16_t
@@ -454,11 +454,10 @@ bxe_rx_sge_frags(struct bxe_fastpath *fp, if_rxd_info_t ri, uint16_t *sgl,
 	int j, pages;
 
 	pages = SGE_PAGE_ALIGN(len) >> SGE_PAGE_SHIFT;
-	if (pages > U_ETH_SGL_SIZE)
-		return (false);
 
-	for (j = 0; j < pages; j++) {
+	for (j = 0; j < min(pages, U_ETH_SGL_SIZE); j++) {
 		sge = RX_SGE(le16toh(sgl[j]));
+		fp->rx_sge_held[sge] = 0;
 		frag = &ri->iri_frags[ri->iri_nfrags++];
 		frag->irf_flid = 1;
 		frag->irf_idx = fp->rx_sge_fl_idx[sge];
@@ -466,7 +465,120 @@ bxe_rx_sge_frags(struct bxe_fastpath *fp, if_rxd_info_t ri, uint16_t *sgl,
 		len -= frag->irf_len;
 	}
 
-	return (true);
+	return (pages <= U_ETH_SGL_SIZE);
+}
+
+/* TPA returns pages out of order: wait at a slot still held */
+static void
+bxe_rx_sge_post(struct bxe_fastpath *fp)
+{
+	struct eth_rx_sge *rx_sge;
+	uint16_t pos, sge_prod;
+	int i;
+
+	sge_prod = fp->rx_sge_prod;
+	while (fp->rx_sge_pend_cnt > 0) {
+		pos = RX_SGE(sge_prod);
+		if (fp->rx_sge_held[pos])
+			break;
+		i = fp->rx_sge_pend_head;
+		rx_sge = &fp->rx_sge_chain[pos];
+		rx_sge->addr_hi = htole32(U64_HI(fp->rx_sge_pend_paddr[i]));
+		rx_sge->addr_lo = htole32(U64_LO(fp->rx_sge_pend_paddr[i]));
+		fp->rx_sge_fl_idx[pos] = fp->rx_sge_pend_idx[i];
+		fp->rx_sge_held[pos] = 1;
+		fp->rx_sge_pend_head = (i + 1) % BXE_IFLIB_RX_BUFS;
+		fp->rx_sge_pend_cnt--;
+		sge_prod = bxe_rx_sge_next(fp, sge_prod);
+	}
+	fp->rx_sge_prod = sge_prod;
+}
+
+/* Returns a head BD the aggregation state cannot keep, or QIDX_INVALID. */
+static qidx_t
+bxe_rx_tpa_start(struct bxe_softc *sc, struct bxe_fastpath *fp,
+    struct eth_fast_path_rx_cqe *cqe_fp, uint16_t bd_cons)
+{
+	struct bxe_rx_tpa *tpa;
+	qidx_t lost = QIDX_INVALID;
+	uint8_t queue = cqe_fp->queue_index;
+
+	if (__predict_false(queue >= MAX_AGG_QS(sc))) {
+		BLOGE(sc, "fp[%02d] invalid aggregation queue %d\n",
+		    fp->index, queue);
+		return (fp->rx_bd_fl_idx[RX_BD(bd_cons)]);
+	}
+
+	tpa = &fp->rx_tpa[queue];
+	if (__predict_false(tpa->active)) {
+		BLOGE(sc, "fp[%02d] TPA start on active queue %d\n",
+		    fp->index, queue);
+		lost = tpa->fl_idx;
+	}
+	tpa->fl_idx = fp->rx_bd_fl_idx[RX_BD(bd_cons)];
+	tpa->placement_offset = cqe_fp->placement_offset;
+	tpa->parsing_flags = le16toh(cqe_fp->pars_flags.flags);
+	tpa->vlan_tag = le16toh(cqe_fp->vlan_tag);
+	tpa->len_on_bd = le16toh(cqe_fp->len_on_bd);
+	tpa->active = 1;
+
+	return (lost);
+}
+
+static int
+bxe_rx_tpa_stop(struct bxe_softc *sc, struct bxe_fastpath *fp,
+    struct eth_end_agg_rx_cqe *cqe, if_rxd_info_t ri)
+{
+	struct bxe_rx_tpa *tpa;
+	uint16_t pkt_len;
+	uint8_t queue = cqe->queue_index;
+	int i;
+
+	if (__predict_false(queue >= MAX_AGG_QS(sc) ||
+	    !fp->rx_tpa[queue].active)) {
+		BLOGE(sc, "fp[%02d] TPA stop on idle queue %d\n", fp->index,
+		    queue);
+		return (EBADMSG);
+	}
+
+	tpa = &fp->rx_tpa[queue];
+	tpa->active = 0;
+	pkt_len = le16toh(cqe->pkt_len);
+
+	ri->iri_frags[0].irf_flid = 0;
+	ri->iri_frags[0].irf_idx = tpa->fl_idx;
+	ri->iri_frags[0].irf_len = min(pkt_len, tpa->len_on_bd);
+	ri->iri_nfrags = 1;
+	ri->iri_pad = tpa->placement_offset;
+	ri->iri_len = tpa->placement_offset + pkt_len;
+
+	if (pkt_len > tpa->len_on_bd && !bxe_rx_sge_frags(fp, ri,
+	    cqe->sgl_or_raw_data.sgl, pkt_len - tpa->len_on_bd)) {
+		fp->eth_q_stats.rx_soft_errors++;
+		for (i = 0; i < ri->iri_nfrags; i++)
+			ri->iri_frags[i].irf_len = 0;
+		return (0);
+	}
+
+	/* mark the checksums valid (taken care of by the firmware) */
+	fp->eth_q_stats.rx_ofld_frames_csum_ip++;
+	fp->eth_q_stats.rx_ofld_frames_csum_tcp_udp++;
+	ri->iri_csum_data = 0xffff;
+	ri->iri_csum_flags = (CSUM_IP_CHECKED | CSUM_IP_VALID |
+	    CSUM_DATA_VALID | CSUM_PSEUDO_HDR);
+
+	if (tpa->parsing_flags & PARSING_FLAGS_INNER_VLAN_EXIST) {
+		ri->iri_vtag = tpa->vlan_tag;
+		ri->iri_flags |= M_VLANTAG;
+	}
+
+	/* specify what RSS queue was used for this flow */
+	ri->iri_flowid = fp->index;
+	ri->iri_rsstype = M_HASHTYPE_OPAQUE;
+
+	fp->eth_q_stats.rx_tpa_pkts++;
+
+	return (0);
 }
 
 static int
@@ -500,6 +612,7 @@ bxe_isc_rxd_pkt_get(void *arg, if_rxd_info_t ri)
 	struct eth_fast_path_rx_cqe *cqe_fp;
 	uint16_t bd_cons, cq_cons, hw_cq_cons, len, len_on_bd;
 	uint8_t cqe_fp_flags, cqe_fp_type, pad;
+	qidx_t lost;
 	bool drop;
 	int i;
 
@@ -533,9 +646,29 @@ bxe_isc_rxd_pkt_get(void *arg, if_rxd_info_t ri)
 			continue;
 		}
 
-		/* TPA is not enabled */
-		BLOGE(sc, "fp[%02d] unexpected CQE type 0x%x\n", fp->index,
-		    cqe_fp_type);
+		/* the head BD stays with the aggregation until it stops */
+		if (CQE_TYPE_START(cqe_fp_type)) {
+			lost = bxe_rx_tpa_start(sc, fp, cqe_fp, bd_cons);
+			bd_cons = RX_BD_NEXT(bd_cons);
+			if (__predict_true(lost == QIDX_INVALID))
+				continue;
+
+			/* drop the head BD as an empty frame */
+			fp->eth_q_stats.rx_soft_errors++;
+			ri->iri_frags[0].irf_flid = 0;
+			ri->iri_frags[0].irf_idx = lost;
+			ri->iri_frags[0].irf_len = 0;
+			ri->iri_nfrags = 1;
+			ri->iri_len = 1;
+			goto done;
+		}
+	}
+
+	if (CQE_TYPE_STOP(cqe_fp_type)) {
+		fp->rx_bd_cons = bd_cons;
+		fp->rx_cq_cons = cq_cons;
+		ri->iri_cidx = RCQ(cq_cons);
+		return (bxe_rx_tpa_stop(sc, fp, &cqe->end_agg_cqe, ri));
 	}
 
 	len = le16toh(cqe_fp->pkt_len_or_gro_seg_len);
@@ -632,21 +765,20 @@ bxe_isc_rxd_refill(void *arg, if_rxd_update_t iru)
 {
 	struct bxe_softc *sc = arg;
 	struct bxe_fastpath *fp = &sc->fp[iru->iru_qsidx];
-	struct eth_rx_sge *rx_sge;
 	struct eth_rx_bd *rx_bd;
-	uint16_t bd_prod, sge_prod;
-	int i;
+	uint16_t bd_prod;
+	int i, j;
 
 	if (iru->iru_flidx == 1) {
-		sge_prod = fp->rx_sge_prod;
 		for (i = 0; i < iru->iru_count; i++) {
-			rx_sge = &fp->rx_sge_chain[RX_SGE(sge_prod)];
-			rx_sge->addr_hi = htole32(U64_HI(iru->iru_paddrs[i]));
-			rx_sge->addr_lo = htole32(U64_LO(iru->iru_paddrs[i]));
-			fp->rx_sge_fl_idx[RX_SGE(sge_prod)] = iru->iru_idxs[i];
-			sge_prod = bxe_rx_sge_next(fp, sge_prod);
+			MPASS(fp->rx_sge_pend_cnt < BXE_IFLIB_RX_BUFS);
+			j = (fp->rx_sge_pend_head + fp->rx_sge_pend_cnt) %
+			    BXE_IFLIB_RX_BUFS;
+			fp->rx_sge_pend_paddr[j] = iru->iru_paddrs[i];
+			fp->rx_sge_pend_idx[j] = iru->iru_idxs[i];
+			fp->rx_sge_pend_cnt++;
 		}
-		fp->rx_sge_prod = sge_prod;
+		bxe_rx_sge_post(fp);
 		return;
 	}
 

@@ -187,6 +187,14 @@ struct bxe_device_type
 #define FW_PREFETCH_CNT      16
 #define DROPLESS_FC_HEADROOM 100
 
+/* an aggregate's L4 checksum covers one segment: TPA needs RXCSUM */
+#define BXE_TPA_ENABLED(sc)                                         \
+    ((if_getcapenable((sc)->ifp) & (IFCAP_LRO | IFCAP_RXCSUM)) ==   \
+     (IFCAP_LRO | IFCAP_RXCSUM))
+
+/* iflib free list size: a power of two within the 4080 usable BDs */
+#define BXE_IFLIB_RX_BUFS 2048
+
 /******************/
 /* RX SGE defines */
 /******************/
@@ -523,6 +531,16 @@ struct bxe_sw_tpa_info {
     uint16_t            len_on_bd;
 };
 
+/* an open hardware LRO aggregation */
+struct bxe_rx_tpa {
+    qidx_t   fl_idx; /* iflib free list index of the head BD */
+    uint16_t placement_offset;
+    uint16_t parsing_flags;
+    uint16_t vlan_tag;
+    uint16_t len_on_bd;
+    uint8_t  active;
+};
+
 /*
  * This is the HSI fastpath data structure. There can be up to MAX_RSS_CHAIN
  * instances of the fastpath structure when using multiple queues.
@@ -615,6 +633,12 @@ struct bxe_fastpath {
     uint16_t tx_pkt_bd_end[TX_BD_TOTAL]; /* tx_bd_prod after each packet */
     qidx_t   rx_bd_fl_idx[RX_BD_TOTAL];  /* iflib free list index per BD */
     qidx_t   rx_sge_fl_idx[RX_SGE_TOTAL]; /* iflib free list index per SGE */
+    uint8_t  rx_sge_held[RX_SGE_TOTAL];   /* page not yet returned */
+    uint64_t rx_sge_pend_paddr[BXE_IFLIB_RX_BUFS]; /* refills awaiting a slot */
+    qidx_t   rx_sge_pend_idx[BXE_IFLIB_RX_BUFS];
+    uint16_t rx_sge_pend_head;
+    uint16_t rx_sge_pend_cnt;
+    struct bxe_rx_tpa rx_tpa[ETH_MAX_AGGREGATION_QUEUES_E1H_E2];
 
     uint16_t rx_sge_prod;
 

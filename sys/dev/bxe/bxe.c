@@ -267,9 +267,6 @@ static driver_t bxe_if_driver = {
     "bxe_if", bxe_if_methods, sizeof(struct bxe_softc)
 };
 
-/* a power of two within the 4080 usable BDs */
-#define BXE_IFLIB_RX_BUFS 2048
-
 static struct if_shared_ctx bxe_sctx_init = {
     .isc_magic = IFLIB_MAGIC,
     .isc_q_align = BCM_PAGE_SIZE,
@@ -6607,6 +6604,9 @@ bxe_init_rx_rings(struct bxe_softc *sc)
         fp->rx_bd_cons = 0;
         fp->rx_cq_cons = 0;
         fp->rx_sge_prod = 0;
+        memset(fp->rx_sge_held, 0, sizeof(fp->rx_sge_held));
+        fp->rx_sge_pend_head = fp->rx_sge_pend_cnt = 0;
+        memset(fp->rx_tpa, 0, sizeof(fp->rx_tpa));
 
         /* one CQE for each buffer iflib can post */
         fp->rx_cq_prod = 0;
@@ -7095,6 +7095,7 @@ bxe_pf_init(struct bxe_softc *sc)
      * This flag is relevant for E1x only.
      * E2 doesn't have a TPA configuration in a function level.
      */
+    flags |= BXE_TPA_ENABLED(sc) ? FUNC_FLG_TPA : 0;
 
     func_init.func_flgs = flags;
     func_init.pf_id     = SC_FUNC(sc);
@@ -8158,6 +8159,11 @@ bxe_get_q_flags(struct bxe_softc    *sc,
         bxe_set_bit(ECORE_Q_FLG_OV, &flags);
     }
 
+    if (BXE_TPA_ENABLED(sc)) {
+        bxe_set_bit(ECORE_Q_FLG_TPA, &flags);
+        bxe_set_bit(ECORE_Q_FLG_TPA_IPV6, &flags);
+    }
+
     if (leading) {
         bxe_set_bit(ECORE_Q_FLG_LEADING_RSS, &flags);
         bxe_set_bit(ECORE_Q_FLG_MCAST, &flags);
@@ -8206,6 +8212,8 @@ bxe_pf_rx_q_prep(struct bxe_softc              *sc,
     if (tpa_agg_size < sc->max_aggregation_size) {
         tpa_agg_size = sc->max_aggregation_size;
     }
+    /* the stop CQE lists at most U_ETH_SGL_SIZE pages */
+    tpa_agg_size = min(tpa_agg_size, TPA_AGG_SIZE);
 
     max_sge = SGE_PAGE_ALIGN(sc->mtu) >> SGE_PAGE_SHIFT;
     max_sge = ((max_sge + PAGES_PER_SGE - 1) &
