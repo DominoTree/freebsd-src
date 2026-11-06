@@ -3689,7 +3689,7 @@ bxe_ifmedia_status(if_t ifp, struct ifmediareq *ifmr)
     }
 
 
-    if (sc->link_vars.link_up) {
+    if (sc->link_vars.link_up && (sc->state == BXE_STATE_OPEN)) {
         ifmr->ifm_status |= IFM_ACTIVE;
         ifmr->ifm_active |= IFM_FDX;
     } else {
@@ -8648,7 +8648,9 @@ bxe_fill_report_data(struct bxe_softc            *sc,
     data->line_speed = line_speed;
 
     /* Link is down */
-    if (!sc->link_vars.link_up || (sc->flags & BXE_MF_FUNC_DIS)) {
+    if (!sc->link_vars.link_up || (sc->flags & BXE_MF_FUNC_DIS) ||
+        (sc->recovery_state != BXE_RECOVERY_DONE) ||
+        (sc->state == BXE_STATE_ERROR)) {
         bxe_set_bit(BXE_LINK_REPORT_LINK_DOWN, &data->link_report_flags);
     }
 
