@@ -2738,6 +2738,78 @@ bxe_sp_event(struct bxe_softc    *sc,
           atomic_load_acq_long(&sc->cq_spq_left));
 }
 
+/* Consume the ramrod completions at the head of the RCQ. */
+static void
+bxe_rcq_sp_poll(struct bxe_softc    *sc,
+                struct bxe_fastpath *fp)
+{
+    union eth_rx_cqe *cqe;
+    uint16_t hw_cq_cons, sw_cq_cons, sw_cq_prod;
+    uint8_t cqe_fp_type;
+
+    BXE_FP_RX_LOCK(fp);
+
+    hw_cq_cons = le16toh(*fp->rx_cq_cons_sb);
+    if ((hw_cq_cons & RCQ_USABLE_PER_PAGE) == RCQ_USABLE_PER_PAGE) {
+        hw_cq_cons++;
+    }
+
+    sw_cq_cons = fp->rx_cq_cons;
+    sw_cq_prod = fp->rx_cq_prod;
+
+    rmb();
+
+    while (sw_cq_cons != hw_cq_cons) {
+        cqe = &fp->rcq_chain[RCQ(sw_cq_cons)];
+        cqe_fp_type = cqe->fast_path_cqe.type_error_flags &
+                      ETH_FAST_PATH_RX_CQE_TYPE;
+        if (!CQE_TYPE_SLOW(cqe_fp_type)) {
+            break;
+        }
+
+        bxe_sp_event(sc, fp, cqe);
+
+        sw_cq_prod = RCQ_NEXT(sw_cq_prod);
+        sw_cq_cons = RCQ_NEXT(sw_cq_cons);
+    }
+
+    if (sw_cq_cons != fp->rx_cq_cons) {
+        fp->rx_cq_cons = sw_cq_cons;
+        fp->rx_cq_prod = sw_cq_prod;
+        bxe_update_rx_prod(sc, fp, fp->rx_bd_prod, sw_cq_prod,
+                           fp->rx_sge_prod);
+    }
+
+    BXE_FP_RX_UNLOCK(fp);
+}
+
+/* Run a queue command whose ramrod completes on the RCQ. */
+static int
+bxe_queue_state_change_rcq(struct bxe_softc                *sc,
+                           struct bxe_fastpath             *fp,
+                           struct ecore_queue_state_params *q_params)
+{
+    int rc, tout;
+
+    bxe_clear_bit(RAMROD_COMP_WAIT, &q_params->ramrod_flags);
+
+    rc = ecore_queue_state_change(sc, q_params);
+
+    for (tout = 5000; rc == ECORE_PENDING; tout--) {
+        if (tout == 0) {
+            BLOGE(sc, "fp[%d] queue command %d timed out\n",
+                  fp->index, q_params->cmd);
+            return (ECORE_TIMEOUT);
+        }
+
+        DELAY(1000);
+        bxe_rcq_sp_poll(sc, fp);
+        rc = ECORE_RET_PENDING(q_params->cmd, &q_params->q_obj->pending);
+    }
+
+    return (rc);
+}
+
 /*
  * The current mbuf is part of an aggregation. Move the mbuf into the TPA
  * aggregation queue, put an empty mbuf back onto the receive chain, and mark
@@ -3892,14 +3964,12 @@ bxe_stop_queue(struct bxe_softc *sc,
     BLOGD(sc, DBG_LOAD, "stopping queue %d cid %d\n", index, fp->index);
 
     q_params.q_obj = &sc->sp_objs[fp->index].q_obj;
-    /* We want to wait for completion in this context */
-    bxe_set_bit(RAMROD_COMP_WAIT, &q_params.ramrod_flags);
 
     /* Stop the primary connection: */
 
     /* ...halt the connection */
     q_params.cmd = ECORE_Q_CMD_HALT;
-    rc = ecore_queue_state_change(sc, &q_params);
+    rc = bxe_queue_state_change_rcq(sc, fp, &q_params);
     if (rc) {
         return (rc);
     }
@@ -3908,10 +3978,13 @@ bxe_stop_queue(struct bxe_softc *sc,
     q_params.cmd = ECORE_Q_CMD_TERMINATE;
     memset(&q_params.params.terminate, 0, sizeof(q_params.params.terminate));
     q_params.params.terminate.cid_index = FIRST_TX_COS_INDEX;
-    rc = ecore_queue_state_change(sc, &q_params);
+    rc = bxe_queue_state_change_rcq(sc, fp, &q_params);
     if (rc) {
         return (rc);
     }
+
+    /* We want to wait for completion in this context */
+    bxe_set_bit(RAMROD_COMP_WAIT, &q_params.ramrod_flags);
 
     /* ...delete cfc entry */
     q_params.cmd = ECORE_Q_CMD_CFC_DEL;
@@ -11531,7 +11604,7 @@ bxe_setup_queue(struct bxe_softc    *sc,
     q_params.cmd = ECORE_Q_CMD_SETUP;
 
     /* change the state to SETUP */
-    rc = ecore_queue_state_change(sc, &q_params);
+    rc = bxe_queue_state_change_rcq(sc, fp, &q_params);
     if (rc) {
         BLOGE(sc, "Queue(%d) SETUP failed (rc = %d)\n", fp->index, rc);
         return (rc);
