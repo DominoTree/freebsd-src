@@ -383,15 +383,11 @@ bxe_isc_txd_credits_update(void *arg, uint16_t qid, bool clear)
 static bool
 bxe_rx_cqe_deliverable(union eth_rx_cqe *cqe)
 {
-	struct eth_fast_path_rx_cqe *cqe_fp = &cqe->fast_path_cqe;
-	uint8_t cqe_fp_flags = cqe_fp->type_error_flags;
+	uint8_t cqe_fp_type;
 
-	if (!CQE_TYPE_FAST(cqe_fp_flags & ETH_FAST_PATH_RX_CQE_TYPE))
-		return (false);
-	if (cqe_fp_flags & ETH_FAST_PATH_RX_CQE_PHY_DECODE_ERR_FLG)
-		return (false);
-	return (le16toh(cqe_fp->pkt_len_or_gro_seg_len) <=
-	    le16toh(cqe_fp->len_on_bd));
+	cqe_fp_type = cqe->fast_path_cqe.type_error_flags &
+	    ETH_FAST_PATH_RX_CQE_TYPE;
+	return (CQE_TYPE_FAST(cqe_fp_type));
 }
 
 static uint16_t
@@ -407,7 +403,7 @@ bxe_rx_hw_cq_cons(struct bxe_fastpath *fp)
 	return (hw_cq_cons);
 }
 
-/* iflib zeroes the ring after init: link each page as it fills */
+/* iflib zeroes the rings after init: link each page as it fills */
 static uint16_t
 bxe_rx_bd_next(struct bxe_fastpath *fp, uint16_t bd_prod)
 {
@@ -427,15 +423,50 @@ bxe_rx_bd_next(struct bxe_fastpath *fp, uint16_t bd_prod)
 	return (RX_BD_NEXT(bd_prod));
 }
 
-/* Repost the buffer of a dropped frame. */
-static void
-bxe_rx_bd_recycle(struct bxe_fastpath *fp, uint16_t bd_cons)
+static uint16_t
+bxe_rx_sge_next(struct bxe_fastpath *fp, uint16_t sge_prod)
 {
-	uint16_t bd_prod = fp->rx_bd_prod;
+	struct eth_rx_sge *rx_sge;
+	bus_addr_t busaddr;
+	int page;
 
-	fp->rx_chain[RX_BD(bd_prod)] = fp->rx_chain[RX_BD(bd_cons)];
-	fp->rx_bd_fl_idx[RX_BD(bd_prod)] = fp->rx_bd_fl_idx[RX_BD(bd_cons)];
-	fp->rx_bd_prod = bxe_rx_bd_next(fp, bd_prod);
+	if ((sge_prod & RX_SGE_PER_PAGE_MASK) ==
+	    (RX_SGE_USABLE_PER_PAGE - 1)) {
+		page = RX_SGE(sge_prod) / RX_SGE_TOTAL_PER_PAGE;
+		rx_sge =
+		    &fp->rx_sge_chain[(page + 1) * RX_SGE_TOTAL_PER_PAGE - 2];
+		busaddr = fp->rx_sge_dma.paddr +
+		    BCM_PAGE_SIZE * ((page + 1) % RX_SGE_NUM_PAGES);
+		rx_sge->addr_hi = htole32(U64_HI(busaddr));
+		rx_sge->addr_lo = htole32(U64_LO(busaddr));
+	}
+
+	return (RX_SGE_NEXT(sge_prod));
+}
+
+/* Append the SGE pages holding len bytes; false if the list is too short. */
+static bool
+bxe_rx_sge_frags(struct bxe_fastpath *fp, if_rxd_info_t ri, uint16_t *sgl,
+    uint32_t len)
+{
+	if_rxd_frag_t frag;
+	uint16_t sge;
+	int j, pages;
+
+	pages = SGE_PAGE_ALIGN(len) >> SGE_PAGE_SHIFT;
+	if (pages > U_ETH_SGL_SIZE)
+		return (false);
+
+	for (j = 0; j < pages; j++) {
+		sge = RX_SGE(le16toh(sgl[j]));
+		frag = &ri->iri_frags[ri->iri_nfrags++];
+		frag->irf_flid = 1;
+		frag->irf_idx = fp->rx_sge_fl_idx[sge];
+		frag->irf_len = min(len, SGE_PAGE_SIZE);
+		len -= frag->irf_len;
+	}
+
+	return (true);
 }
 
 static int
@@ -467,8 +498,10 @@ bxe_isc_rxd_pkt_get(void *arg, if_rxd_info_t ri)
 	if_t ifp = ri->iri_ifp;
 	union eth_rx_cqe *cqe;
 	struct eth_fast_path_rx_cqe *cqe_fp;
-	uint16_t bd_cons, cq_cons, hw_cq_cons, len;
+	uint16_t bd_cons, cq_cons, hw_cq_cons, len, len_on_bd;
 	uint8_t cqe_fp_flags, cqe_fp_type, pad;
+	bool drop;
+	int i;
 
 	hw_cq_cons = bxe_rx_hw_cq_cons(fp);
 	bd_cons = fp->rx_bd_cons;
@@ -500,39 +533,49 @@ bxe_isc_rxd_pkt_get(void *arg, if_rxd_info_t ri)
 			continue;
 		}
 
-		/* no TPA; a START still consumed a BD */
-		if (!CQE_TYPE_FAST(cqe_fp_type)) {
-			BLOGE(sc, "fp[%02d] unexpected CQE type 0x%x\n",
-			    fp->index, cqe_fp_type);
-			if (CQE_TYPE_START(cqe_fp_type)) {
-				bxe_rx_bd_recycle(fp, bd_cons);
-				bd_cons = RX_BD_NEXT(bd_cons);
-			}
-			continue;
-		}
-
-		if (cqe_fp_flags & ETH_FAST_PATH_RX_CQE_PHY_DECODE_ERR_FLG) {
-			BLOGE(sc, "flags 0x%x rx packet %u\n", cqe_fp_flags,
-			    cq_cons);
-			fp->eth_q_stats.rx_soft_errors++;
-		} else {
-			fp->eth_q_stats.rx_erroneous_jumbo_sge_pkts++;
-		}
-		bxe_rx_bd_recycle(fp, bd_cons);
-		bd_cons = RX_BD_NEXT(bd_cons);
+		/* TPA is not enabled */
+		BLOGE(sc, "fp[%02d] unexpected CQE type 0x%x\n", fp->index,
+		    cqe_fp_type);
 	}
 
 	len = le16toh(cqe_fp->pkt_len_or_gro_seg_len);
+	len_on_bd = le16toh(cqe_fp->len_on_bd);
 	pad = cqe_fp->placement_offset;
 
 	ri->iri_frags[0].irf_flid = 0;
 	ri->iri_frags[0].irf_idx = fp->rx_bd_fl_idx[RX_BD(bd_cons)];
-	ri->iri_frags[0].irf_len = len;
+	ri->iri_frags[0].irf_len = min(len, len_on_bd);
 	ri->iri_nfrags = 1;
 	ri->iri_pad = pad;
 	ri->iri_len = pad + len;
 
 	bd_cons = RX_BD_NEXT(bd_cons);
+
+	drop = false;
+	if (len > len_on_bd) {
+		if (bxe_rx_sge_frags(fp, ri, cqe_fp->sgl_or_raw_data.sgl,
+		    len - len_on_bd)) {
+			fp->eth_q_stats.rx_jumbo_sge_pkts++;
+		} else {
+			fp->eth_q_stats.rx_erroneous_jumbo_sge_pkts++;
+			drop = true;
+		}
+	}
+
+	/* is this an error packet? */
+	if (__predict_false(cqe_fp_flags &
+	    ETH_FAST_PATH_RX_CQE_PHY_DECODE_ERR_FLG)) {
+		BLOGE(sc, "flags 0x%x rx packet %u\n", cqe_fp_flags, cq_cons);
+		fp->eth_q_stats.rx_soft_errors++;
+		drop = true;
+	}
+
+	/* iflib frees the frame and reuses its buffers */
+	if (__predict_false(drop)) {
+		for (i = 0; i < ri->iri_nfrags; i++)
+			ri->iri_frags[i].irf_len = 0;
+		goto done;
+	}
 
 	/* validate checksum if offload enabled */
 	if (if_getcapenable(ifp) & IFCAP_RXCSUM) {
@@ -574,11 +617,12 @@ bxe_isc_rxd_pkt_get(void *arg, if_rxd_info_t ri)
 	ri->iri_flowid = fp->index;
 	ri->iri_rsstype = M_HASHTYPE_OPAQUE;
 
+	fp->eth_q_stats.rx_pkts++;
+
+done:
 	fp->rx_bd_cons = bd_cons;
 	fp->rx_cq_cons = cq_cons;
 	ri->iri_cidx = RCQ(cq_cons);
-
-	fp->eth_q_stats.rx_pkts++;
 
 	return (0);
 }
@@ -588,9 +632,23 @@ bxe_isc_rxd_refill(void *arg, if_rxd_update_t iru)
 {
 	struct bxe_softc *sc = arg;
 	struct bxe_fastpath *fp = &sc->fp[iru->iru_qsidx];
+	struct eth_rx_sge *rx_sge;
 	struct eth_rx_bd *rx_bd;
-	uint16_t bd_prod;
+	uint16_t bd_prod, sge_prod;
 	int i;
+
+	if (iru->iru_flidx == 1) {
+		sge_prod = fp->rx_sge_prod;
+		for (i = 0; i < iru->iru_count; i++) {
+			rx_sge = &fp->rx_sge_chain[RX_SGE(sge_prod)];
+			rx_sge->addr_hi = htole32(U64_HI(iru->iru_paddrs[i]));
+			rx_sge->addr_lo = htole32(U64_LO(iru->iru_paddrs[i]));
+			fp->rx_sge_fl_idx[RX_SGE(sge_prod)] = iru->iru_idxs[i];
+			sge_prod = bxe_rx_sge_next(fp, sge_prod);
+		}
+		fp->rx_sge_prod = sge_prod;
+		return;
+	}
 
 	bd_prod = fp->rx_bd_prod;
 	for (i = 0; i < iru->iru_count; i++) {

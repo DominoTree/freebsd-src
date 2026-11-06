@@ -191,7 +191,7 @@ struct bxe_device_type
 /* RX SGE defines */
 /******************/
 
-#define RX_SGE_NUM_PAGES       2 /* must be a power of 2 */
+#define RX_SGE_NUM_PAGES       8 /* must be a power of 2 */
 #define RX_SGE_TOTAL_PER_PAGE  (BCM_PAGE_SIZE / sizeof(struct eth_rx_sge))
 #define RX_SGE_NEXT_PAGE_DESC_CNT 2
 #define RX_SGE_USABLE_PER_PAGE (RX_SGE_TOTAL_PER_PAGE - RX_SGE_NEXT_PAGE_DESC_CNT)
@@ -614,6 +614,7 @@ struct bxe_fastpath {
     uint16_t tx_bd_cons;
     uint16_t tx_pkt_bd_end[TX_BD_TOTAL]; /* tx_bd_prod after each packet */
     qidx_t   rx_bd_fl_idx[RX_BD_TOTAL];  /* iflib free list index per BD */
+    qidx_t   rx_sge_fl_idx[RX_SGE_TOTAL]; /* iflib free list index per SGE */
 
     uint16_t rx_sge_prod;
 

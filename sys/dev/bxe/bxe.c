@@ -280,16 +280,16 @@ static struct if_shared_ctx bxe_sctx_init = {
     .isc_rx_maxsize = MJUMPAGESIZE,
     .isc_rx_nsegments = 1,
     .isc_rx_maxsegsize = MJUMPAGESIZE,
-    .isc_nfl = 1,
+    .isc_nfl = 2,
     .isc_ntxqs = 1,
-    .isc_nrxqs = 2, /* RCQ, RX BD */
+    .isc_nrxqs = 3, /* RCQ, RX BD, SGE */
     .isc_admin_intrcnt = 1,
     .isc_driver_version = BXE_DRIVER_VERSION,
     .isc_driver = &bxe_if_driver,
     .isc_flags = IFLIB_HAS_RXCQ | IFLIB_SPARSE_TX,
-    .isc_nrxd_min = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS},
-    .isc_nrxd_default = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS},
-    .isc_nrxd_max = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS},
+    .isc_nrxd_min = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS, BXE_IFLIB_RX_BUFS},
+    .isc_nrxd_default = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS, BXE_IFLIB_RX_BUFS},
+    .isc_nrxd_max = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS, BXE_IFLIB_RX_BUFS},
     .isc_ntxd_min = {TX_BD_TOTAL},
     .isc_ntxd_default = {TX_BD_TOTAL},
     .isc_ntxd_max = {TX_BD_TOTAL},
@@ -3873,8 +3873,8 @@ bxe_set_fp_rx_buf_size(struct bxe_softc *sc)
     int i;
     uint32_t rx_buf_size;
 
-    rx_buf_size = (IP_HEADER_ALIGNMENT_PADDING + ETH_OVERHEAD + sc->mtu);
-    MPASS(rx_buf_size <= iflib_get_rx_mbuf_sz(sc->ctx));
+    rx_buf_size = min(IP_HEADER_ALIGNMENT_PADDING + ETH_OVERHEAD + sc->mtu,
+                      iflib_get_rx_mbuf_sz(sc->ctx));
 
     for (i = 0; i < sc->num_queues; i++) {
         sc->fp[i].rx_buf_size = rx_buf_size;
@@ -11574,9 +11574,8 @@ static int
 bxe_alloc_fp_hsi_mem(struct bxe_softc *sc)
 {
     struct bxe_fastpath *fp;
-    bus_addr_t busaddr;
     char buf[32];
-    int i, j;
+    int i;
 
     for (i = 0; i < sc->num_queues; i++) {
         fp = &sc->fp[i];
@@ -11602,32 +11601,6 @@ bxe_alloc_fp_hsi_mem(struct bxe_softc *sc)
                     (struct host_hc_status_block_e1x *)fp->sb_dma.vaddr;
             }
         }
-
-        /*******************/
-        /* FP RX SGE CHAIN */
-        /*******************/
-
-        snprintf(buf, sizeof(buf), "fp %d sge chain", i);
-        if (bxe_dma_alloc(sc, (BCM_PAGE_SIZE * RX_SGE_NUM_PAGES),
-                          &fp->rx_sge_dma, buf) != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to alloc %s\n", buf);
-            return (1);
-        } else {
-            fp->rx_sge_chain = (struct eth_rx_sge *)fp->rx_sge_dma.vaddr;
-        }
-
-        /* link together the sge chain pages */
-        for (j = 1; j <= RX_SGE_NUM_PAGES; j++) {
-            /* index into the rcq chain array to last entry per page */
-            struct eth_rx_sge *rx_sge =
-                &fp->rx_sge_chain[RX_SGE_TOTAL_PER_PAGE * j - 2];
-            /* point to the next page and wrap from last page */
-            busaddr = (fp->rx_sge_dma.paddr +
-                       (BCM_PAGE_SIZE * (j % RX_SGE_NUM_PAGES)));
-            rx_sge->addr_hi = htole32(U64_HI(busaddr));
-            rx_sge->addr_lo = htole32(U64_LO(busaddr));
-        }
     }
 
     return (0);
@@ -11648,13 +11621,6 @@ bxe_free_fp_hsi_mem(struct bxe_softc *sc)
 
         bxe_dma_free(sc, &fp->sb_dma);
         memset(&fp->status_block, 0, sizeof(fp->status_block));
-
-        /*******************/
-        /* FP RX SGE CHAIN */
-        /*******************/
-
-        bxe_dma_free(sc, &fp->rx_sge_dma);
-        fp->rx_sge_chain = NULL;
     }
 }
 
@@ -15805,6 +15771,8 @@ bxe_if_attach_pre(if_ctx_t ctx)
     scctx->isc_txqsizes[0] = TX_BD_TOTAL * sizeof(union eth_tx_bd_types);
     scctx->isc_rxqsizes[0] = RCQ_TOTAL * sizeof(union eth_rx_cqe);
     scctx->isc_rxqsizes[1] = RX_BD_TOTAL * sizeof(struct eth_rx_bd);
+    scctx->isc_rxqsizes[2] = RX_SGE_TOTAL * sizeof(struct eth_rx_sge);
+    scctx->isc_rxd_buf_size[2] = SGE_PAGE_SIZE;
     scctx->isc_msix_bar = -1; /* BARs are mapped above */
     scctx->isc_tx_nsegments = BXE_MAX_SEGMENTS;
     scctx->isc_tx_tso_segments_max = BXE_TSO_MAX_SEGMENTS;
@@ -15951,7 +15919,7 @@ bxe_if_rx_queues_alloc(if_ctx_t ctx, caddr_t *vaddrs, uint64_t *paddrs,
     struct bxe_fastpath *fp;
     int i;
 
-    MPASS(nrxqs == 2);
+    MPASS(nrxqs == 3);
     MPASS(nrxqsets == sc->num_queues);
 
     for (i = 0; i < nrxqsets; i++) {
@@ -15962,6 +15930,9 @@ bxe_if_rx_queues_alloc(if_ctx_t ctx, caddr_t *vaddrs, uint64_t *paddrs,
         fp->rx_chain = (struct eth_rx_bd *)vaddrs[i * nrxqs + 1];
         fp->rx_dma.vaddr = vaddrs[i * nrxqs + 1];
         fp->rx_dma.paddr = paddrs[i * nrxqs + 1];
+        fp->rx_sge_chain = (struct eth_rx_sge *)vaddrs[i * nrxqs + 2];
+        fp->rx_sge_dma.vaddr = vaddrs[i * nrxqs + 2];
+        fp->rx_sge_dma.paddr = paddrs[i * nrxqs + 2];
     }
 
     return (0);
@@ -16127,8 +16098,7 @@ bxe_if_mtu_set(if_ctx_t ctx, uint32_t mtu)
 {
     struct bxe_softc *sc = iflib_get_softc(ctx);
     int mtu_min = (ETH_MIN_PACKET_SIZE - ETH_HLEN);
-    /* one cluster per frame */
-    int mtu_max = (MJUMPAGESIZE - ETH_OVERHEAD - IP_HEADER_ALIGNMENT_PADDING);
+    int mtu_max = (MJUM9BYTES - ETH_OVERHEAD - IP_HEADER_ALIGNMENT_PADDING);
 
     if ((mtu < mtu_min) || (mtu > mtu_max)) {
         BLOGE(sc, "Unsupported MTU size %d (range is %d-%d)\n",
