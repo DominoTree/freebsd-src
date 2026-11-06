@@ -1173,7 +1173,7 @@ bxe_get_counter(if_t ifp, ift_counter cnt)
 	struct bxe_softc *sc;
 	struct bxe_eth_stats *estats;
 
-	sc = if_getsoftc(ifp);
+	sc = iflib_get_softc(if_getsoftc(ifp));
 	estats = &sc->eth_stats;
 
 	switch (cnt) {

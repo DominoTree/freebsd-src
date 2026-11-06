@@ -4,7 +4,7 @@ BXE	= ${SYSDIR}/dev/bxe
 .PATH:	${BXE}
 
 KMOD	= if_bxe
-SRCS	= device_if.h bus_if.h pci_if.h
+SRCS	= device_if.h bus_if.h pci_if.h ifdi_if.h
 SRCS	+= bxe.c               \
            bxe_txrx.c          \
            bxe_stats.c         \

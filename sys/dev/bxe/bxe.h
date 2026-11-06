@@ -565,26 +565,6 @@ struct bxe_fastpath {
     struct bxe_dma    rx_sge_dma;
     struct eth_rx_sge *rx_sge_chain;
 
-    /* tx mbufs */
-    bus_dma_tag_t       tx_mbuf_tag;
-    struct bxe_sw_tx_bd tx_mbuf_chain[TX_BD_TOTAL];
-
-    /* rx mbufs */
-    bus_dma_tag_t       rx_mbuf_tag;
-    struct bxe_sw_rx_bd rx_mbuf_chain[RX_BD_TOTAL];
-    bus_dmamap_t        rx_mbuf_spare_map;
-
-    /* rx sge mbufs */
-    bus_dma_tag_t       rx_sge_mbuf_tag;
-    struct bxe_sw_rx_bd rx_sge_mbuf_chain[RX_SGE_TOTAL];
-    bus_dmamap_t        rx_sge_mbuf_spare_map;
-
-    /* rx tpa mbufs (use the larger size for TPA queue length) */
-    int                    tpa_enable; /* disabled per fastpath upon error */
-    struct bxe_sw_tpa_info rx_tpa_info[ETH_MAX_AGGREGATION_QUEUES_E1H_E2];
-    bus_dmamap_t           rx_tpa_info_mbuf_spare_map;
-    uint64_t               rx_tpa_queue_used;
-
     uint16_t *sb_index_values;
     uint16_t *sb_running_index;
     uint32_t ustorm_rx_prods_offset;
@@ -593,7 +573,6 @@ struct bxe_fastpath {
     uint8_t fw_sb_id;  /* status block number in FW */
 
     uint32_t rx_buf_size;
-    int mbuf_alloc_size;
 
     int state;
 #define BXE_FP_STATE_CLOSED  0x01
@@ -607,13 +586,7 @@ struct bxe_fastpath {
     uint8_t index; /* this is also the 'cid' */
 #define FP_IDX(fp) (fp->index)
 
-    /* interrupt taskqueue (fast) */
-    struct task      tq_task;
-    struct taskqueue *tq;
-    char             tq_name[32];
-
-    struct task tx_task;
-    struct timeout_task tx_timeout_task;
+    struct if_irq irq;
 
     /* ethernet client ID (each fastpath set of RX/TX/CQE is a client) */
     uint8_t cl_id;
@@ -642,7 +615,6 @@ struct bxe_fastpath {
     uint16_t tx_pkt_bd_end[TX_BD_TOTAL]; /* tx_bd_prod after each packet */
     qidx_t   rx_bd_fl_idx[RX_BD_TOTAL];  /* iflib free list index per BD */
 
-    uint64_t sge_mask[RX_SGE_MASK_LEN];
     uint16_t rx_sge_prod;
 
     struct tstorm_per_queue_stats old_tclient;
@@ -656,22 +628,6 @@ struct bxe_fastpath {
 
     /* Pointer to the transmit consumer in the status block */
     uint16_t *tx_cons_sb;
-
-    /* transmit timeout until chip reset */
-    int watchdog_timer;
-
-    /* Free/used buffer descriptor counters. */
-    //uint16_t used_tx_bd;
-
-    /* Last maximal completed SGE */
-    uint16_t last_max_sge;
-
-    //uint16_t rx_sge_free_idx;
-
-    //uint8_t segs;
-
-#define BXE_BR_SIZE 4096
-    struct buf_ring *tx_br;
 }; /* struct bxe_fastpath */
 
 /* sriov XXX */
@@ -1300,7 +1256,8 @@ struct bxe_softc {
      * has a first element of 'void *if_softc' (which is us). XXX
      */
     if_t 	    ifp;
-    struct ifmedia  ifmedia; /* network interface media structure */
+    if_ctx_t        ctx;
+    if_softc_ctx_t  scctx;
     int             media;
 
     volatile int    state; /* device state */
@@ -1344,16 +1301,6 @@ struct bxe_softc {
 #define PERIODIC_GO   1
     volatile unsigned long periodic_flags;
     struct callout         periodic_callout;
-
-    /* chip start/stop/reset taskqueue */
-#define CHIP_TQ_NONE   0
-#define CHIP_TQ_START  1
-#define CHIP_TQ_STOP   2
-#define CHIP_TQ_REINIT 3
-    volatile unsigned long chip_tq_flags;
-    struct task            chip_tq_task;
-    struct taskqueue       *chip_tq;
-    char                   chip_tq_name[32];
 
     struct timeout_task        sp_err_timeout_task;
 
@@ -1530,7 +1477,7 @@ struct bxe_softc {
     int      udp_rss;
 
     /* interrupt allocations */
-    struct bxe_intr intr[MAX_RSS_CHAINS+1];
+    struct if_irq   sp_irq;
     int             intr_count;
     uint8_t         igu_dsb_id;
     uint8_t         igu_base_sb;

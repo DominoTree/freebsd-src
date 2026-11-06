@@ -335,7 +335,7 @@ DB_COMMAND_FLAGS(bxe, bxe_ddb, CS_OWN)
         goto bxe_ddb_done;
     }
 
-    sc = (struct bxe_softc *)if_getsoftc(ifp);
+    sc = iflib_get_softc(if_getsoftc(ifp));
     db_printf("ifnet=%p (%s)\n", ifp, if_xname);
     db_printf("softc=%p\n", sc);
     db_printf("  dev=%p\n", sc->dev);

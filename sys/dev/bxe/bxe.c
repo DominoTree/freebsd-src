@@ -30,6 +30,7 @@
 #define BXE_DRIVER_VERSION "1.78.91"
 
 #include "bxe.h"
+#include "ifdi_if.h"
 #include <net/rss_config.h>
 #include "ecore_sp.h"
 #include "ecore_init.h"
@@ -189,29 +190,18 @@ MALLOC_DEFINE(M_BXE_ILT, "bxe_ilt", "bxe ILT pointer");
  * FreeBSD device entry points.
  */
 static int bxe_probe(device_t);
-static int bxe_attach(device_t);
-static int bxe_detach(device_t);
-static int bxe_shutdown(device_t);
+static void *bxe_register(device_t);
 
-
-/*
- * FreeBSD KLD module/device interface event handler method.
- */
 static device_method_t bxe_methods[] = {
     /* Device interface (device_if.h) */
+    DEVMETHOD(device_register,  bxe_register),
     DEVMETHOD(device_probe,     bxe_probe),
-    DEVMETHOD(device_attach,    bxe_attach),
-    DEVMETHOD(device_detach,    bxe_detach),
-    DEVMETHOD(device_shutdown,  bxe_shutdown),
-    /* Bus interface (bus_if.h) */
-    DEVMETHOD(bus_print_child,  bus_generic_print_child),
-    DEVMETHOD(bus_driver_added, bus_generic_driver_added),
-    KOBJMETHOD_END
+    DEVMETHOD(device_attach,    iflib_device_attach),
+    DEVMETHOD(device_detach,    iflib_device_detach),
+    DEVMETHOD(device_shutdown,  iflib_device_shutdown),
+    DEVMETHOD_END
 };
 
-/*
- * FreeBSD KLD Module data declaration
- */
 static driver_t bxe_driver = {
     "bxe",                   /* module name */
     bxe_methods,             /* event handler */
@@ -220,9 +210,90 @@ static driver_t bxe_driver = {
 
 MODULE_DEPEND(bxe, pci, 1, 1, 1);
 MODULE_DEPEND(bxe, ether, 1, 1, 1);
+MODULE_DEPEND(bxe, iflib, 1, 1, 1);
 DRIVER_MODULE(bxe, pci, bxe_driver, 0, 0);
 
-DEBUGNET_DEFINE(bxe);
+/* iflib device interface */
+static ifdi_attach_pre_t       bxe_if_attach_pre;
+static ifdi_attach_post_t      bxe_if_attach_post;
+static ifdi_detach_t           bxe_if_detach;
+static ifdi_shutdown_t         bxe_if_shutdown;
+static ifdi_init_t             bxe_if_init;
+static ifdi_stop_t             bxe_if_stop;
+static ifdi_msix_intr_assign_t bxe_if_msix_intr_assign;
+static ifdi_intr_enable_t      bxe_if_intr_enable;
+static ifdi_intr_disable_t     bxe_if_intr_disable;
+static ifdi_rx_queue_intr_enable_t bxe_if_rx_queue_intr_enable;
+static ifdi_tx_queue_intr_enable_t bxe_if_tx_queue_intr_enable;
+static ifdi_tx_queues_alloc_t  bxe_if_tx_queues_alloc;
+static ifdi_rx_queues_alloc_t  bxe_if_rx_queues_alloc;
+static ifdi_queues_free_t      bxe_if_queues_free;
+static ifdi_multi_set_t        bxe_if_multi_set;
+static ifdi_promisc_set_t      bxe_if_promisc_set;
+static ifdi_mtu_set_t          bxe_if_mtu_set;
+static ifdi_media_status_t     bxe_if_media_status;
+static ifdi_media_change_t     bxe_if_media_change;
+static ifdi_get_counter_t      bxe_if_get_counter;
+static ifdi_i2c_req_t          bxe_if_i2c_req;
+static ifdi_needs_restart_t    bxe_if_needs_restart;
+
+static device_method_t bxe_if_methods[] = {
+    DEVMETHOD(ifdi_attach_pre,           bxe_if_attach_pre),
+    DEVMETHOD(ifdi_attach_post,          bxe_if_attach_post),
+    DEVMETHOD(ifdi_detach,               bxe_if_detach),
+    DEVMETHOD(ifdi_shutdown,             bxe_if_shutdown),
+    DEVMETHOD(ifdi_init,                 bxe_if_init),
+    DEVMETHOD(ifdi_stop,                 bxe_if_stop),
+    DEVMETHOD(ifdi_msix_intr_assign,     bxe_if_msix_intr_assign),
+    DEVMETHOD(ifdi_intr_enable,          bxe_if_intr_enable),
+    DEVMETHOD(ifdi_intr_disable,         bxe_if_intr_disable),
+    DEVMETHOD(ifdi_rx_queue_intr_enable, bxe_if_rx_queue_intr_enable),
+    DEVMETHOD(ifdi_tx_queue_intr_enable, bxe_if_tx_queue_intr_enable),
+    DEVMETHOD(ifdi_tx_queues_alloc,      bxe_if_tx_queues_alloc),
+    DEVMETHOD(ifdi_rx_queues_alloc,      bxe_if_rx_queues_alloc),
+    DEVMETHOD(ifdi_queues_free,          bxe_if_queues_free),
+    DEVMETHOD(ifdi_multi_set,            bxe_if_multi_set),
+    DEVMETHOD(ifdi_promisc_set,          bxe_if_promisc_set),
+    DEVMETHOD(ifdi_mtu_set,              bxe_if_mtu_set),
+    DEVMETHOD(ifdi_media_status,         bxe_if_media_status),
+    DEVMETHOD(ifdi_media_change,         bxe_if_media_change),
+    DEVMETHOD(ifdi_get_counter,          bxe_if_get_counter),
+    DEVMETHOD(ifdi_i2c_req,              bxe_if_i2c_req),
+    DEVMETHOD(ifdi_needs_restart,        bxe_if_needs_restart),
+    DEVMETHOD_END
+};
+
+static driver_t bxe_if_driver = {
+    "bxe_if", bxe_if_methods, sizeof(struct bxe_softc)
+};
+
+/* a power of two within the 4080 usable BDs */
+#define BXE_IFLIB_RX_BUFS 2048
+
+static struct if_shared_ctx bxe_sctx_init = {
+    .isc_magic = IFLIB_MAGIC,
+    .isc_q_align = BCM_PAGE_SIZE,
+    .isc_tx_maxsize = BXE_TSO_MAX_SIZE,
+    .isc_tx_maxsegsize = BXE_TSO_MAX_SEG_SIZE,
+    .isc_tso_maxsize = BXE_TSO_MAX_SIZE,
+    .isc_tso_maxsegsize = BXE_TSO_MAX_SEG_SIZE,
+    .isc_rx_maxsize = MJUMPAGESIZE,
+    .isc_rx_nsegments = 1,
+    .isc_rx_maxsegsize = MJUMPAGESIZE,
+    .isc_nfl = 1,
+    .isc_ntxqs = 1,
+    .isc_nrxqs = 2, /* RCQ, RX BD */
+    .isc_admin_intrcnt = 1,
+    .isc_driver_version = BXE_DRIVER_VERSION,
+    .isc_driver = &bxe_if_driver,
+    .isc_flags = IFLIB_HAS_RXCQ | IFLIB_SPARSE_TX,
+    .isc_nrxd_min = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS},
+    .isc_nrxd_default = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS},
+    .isc_nrxd_max = {RCQ_TOTAL, BXE_IFLIB_RX_BUFS},
+    .isc_ntxd_min = {TX_BD_TOTAL},
+    .isc_ntxd_default = {TX_BD_TOTAL},
+    .isc_ntxd_max = {TX_BD_TOTAL},
+};
 
 /* resources needed for unloading a previously loaded device */
 
@@ -658,33 +729,18 @@ static uint8_t bxe_chk_parity_attn(struct bxe_softc *sc,
 static void    bxe_int_disable(struct bxe_softc *sc);
 static int     bxe_release_leader_lock(struct bxe_softc *sc);
 static void    bxe_pf_disable(struct bxe_softc *sc);
-static void    bxe_free_fp_buffers(struct bxe_softc *sc);
 static void    bxe_link_report_locked(struct bxe_softc *sc);
 static void    bxe_link_report(struct bxe_softc *sc);
 static void    bxe_link_status_update(struct bxe_softc *sc);
 static void    bxe_periodic_callout_func(void *xsc);
 static void    bxe_periodic_start(struct bxe_softc *sc);
 static void    bxe_periodic_stop(struct bxe_softc *sc);
-static int     bxe_alloc_rx_bd_mbuf(struct bxe_fastpath *fp,
-                                    uint16_t prev_index,
-                                    uint16_t index);
-static int     bxe_alloc_rx_tpa_mbuf(struct bxe_fastpath *fp,
-                                     int                 queue);
-static int     bxe_alloc_rx_sge_mbuf(struct bxe_fastpath *fp,
-                                     uint16_t            index);
-static uint8_t bxe_txeof(struct bxe_softc *sc,
-                         struct bxe_fastpath *fp);
-static void    bxe_task_fp(struct bxe_fastpath *fp);
-static __noinline void bxe_dump_mbuf(struct bxe_softc *sc,
-                                     struct mbuf      *m,
-                                     uint8_t          contents);
 static int     bxe_alloc_mem(struct bxe_softc *sc);
 static void    bxe_free_mem(struct bxe_softc *sc);
 static int     bxe_alloc_fw_stats_mem(struct bxe_softc *sc);
 static void    bxe_free_fw_stats_mem(struct bxe_softc *sc);
-static int     bxe_interrupt_attach(struct bxe_softc *sc);
-static void    bxe_interrupt_detach(struct bxe_softc *sc);
 static void    bxe_set_rx_mode(struct bxe_softc *sc);
+static void    bxe_sp_drain(struct bxe_softc *sc);
 static int     bxe_init_locked(struct bxe_softc *sc);
 static int     bxe_stop_locked(struct bxe_softc *sc);
 static void    bxe_sp_err_timeout_task(void *arg, int pending);
@@ -697,13 +753,10 @@ static __noinline int bxe_nic_unload(struct bxe_softc *sc,
                                      uint8_t          keep_link);
 
 static void bxe_handle_sp_tq(void *context, int pending);
-static void bxe_handle_fp_tq(void *context, int pending);
 
 static int bxe_add_cdev(struct bxe_softc *sc);
 static void bxe_del_cdev(struct bxe_softc *sc);
 int bxe_grc_dump(struct bxe_softc *sc);
-static int bxe_alloc_buf_rings(struct bxe_softc *sc);
-static void bxe_free_buf_rings(struct bxe_softc *sc);
 static int bxe_get_cur_phy_idx(struct bxe_softc *sc);
 static int bxe_media_detect(struct bxe_softc *sc);
 static void bxe_media_refine_1g_sfp(struct bxe_softc *sc);
@@ -2601,37 +2654,10 @@ bxe_release_mutexes(struct bxe_softc *sc)
 }
 
 static void
-bxe_tx_disable(struct bxe_softc* sc)
-{
-    if_t ifp = sc->ifp;
-
-    /* tell the stack the driver is stopped and TX queue is full */
-    if (ifp !=  NULL) {
-        if_setdrvflags(ifp, 0);
-    }
-}
-
-static void
 bxe_drv_pulse(struct bxe_softc *sc)
 {
     SHMEM_WR(sc, func_mb[SC_FW_MB_IDX(sc)].drv_pulse_mb,
              sc->fw_drv_pulse_wr_seq);
-}
-
-static inline uint16_t
-bxe_tx_avail(struct bxe_softc *sc,
-             struct bxe_fastpath *fp)
-{
-    int16_t  used;
-    uint16_t prod;
-    uint16_t cons;
-
-    prod = fp->tx_bd_prod;
-    cons = fp->tx_bd_cons;
-
-    used = SUB_S16(prod, cons);
-
-    return (int16_t)(sc->tx_ring_size) - used;
 }
 
 static inline int
@@ -2641,7 +2667,7 @@ bxe_tx_queue_has_work(struct bxe_fastpath *fp)
 
     mb(); /* status block fields can change */
     hw_cons = le16toh(*fp->tx_cons_sb);
-    return (hw_cons != fp->tx_pkt_cons);
+    return (hw_cons != fp->tx_pkt_prod);
 }
 
 static inline uint8_t
@@ -2649,18 +2675,6 @@ bxe_has_tx_work(struct bxe_fastpath *fp)
 {
     /* expand this for multi-cos if ever supported */
     return (bxe_tx_queue_has_work(fp)) ? TRUE : FALSE;
-}
-
-static inline int
-bxe_has_rx_work(struct bxe_fastpath *fp)
-{
-    uint16_t rx_cq_cons_sb;
-
-    mb(); /* status block fields can change */
-    rx_cq_cons_sb = le16toh(*fp->rx_cq_cons_sb);
-    if ((rx_cq_cons_sb & RCQ_MAX) == RCQ_MAX)
-        rx_cq_cons_sb++;
-    return (fp->rx_cq_cons != rx_cq_cons_sb);
 }
 
 void
@@ -2733,7 +2747,7 @@ bxe_sp_event(struct bxe_softc    *sc,
           atomic_load_acq_long(&sc->cq_spq_left));
 }
 
-/* Consume the ramrod completions at the head of the RCQ. */
+/* Consume RCQ ramrod completions; iflib has stopped RX, drop frames. */
 static void
 bxe_rcq_sp_poll(struct bxe_softc    *sc,
                 struct bxe_fastpath *fp)
@@ -2758,11 +2772,9 @@ bxe_rcq_sp_poll(struct bxe_softc    *sc,
         cqe = &fp->rcq_chain[RCQ(sw_cq_cons)];
         cqe_fp_type = cqe->fast_path_cqe.type_error_flags &
                       ETH_FAST_PATH_RX_CQE_TYPE;
-        if (!CQE_TYPE_SLOW(cqe_fp_type)) {
-            break;
+        if (CQE_TYPE_SLOW(cqe_fp_type)) {
+            bxe_sp_event(sc, fp, cqe);
         }
-
-        bxe_sp_event(sc, fp, cqe);
 
         sw_cq_prod = RCQ_NEXT(sw_cq_prod);
         sw_cq_cons = RCQ_NEXT(sw_cq_cons);
@@ -2805,798 +2817,6 @@ bxe_queue_state_change_rcq(struct bxe_softc                *sc,
     return (rc);
 }
 
-/*
- * The current mbuf is part of an aggregation. Move the mbuf into the TPA
- * aggregation queue, put an empty mbuf back onto the receive chain, and mark
- * the current aggregation queue as in-progress.
- */
-static void
-bxe_tpa_start(struct bxe_softc            *sc,
-              struct bxe_fastpath         *fp,
-              uint16_t                    queue,
-              uint16_t                    cons,
-              uint16_t                    prod,
-              struct eth_fast_path_rx_cqe *cqe)
-{
-    struct bxe_sw_rx_bd tmp_bd;
-    struct bxe_sw_rx_bd *rx_buf;
-    struct eth_rx_bd *rx_bd;
-    int max_agg_queues __diagused;
-    struct bxe_sw_tpa_info *tpa_info = &fp->rx_tpa_info[queue];
-    uint16_t index;
-
-    BLOGD(sc, DBG_LRO, "fp[%02d].tpa[%02d] TPA START "
-                       "cons=%d prod=%d\n",
-          fp->index, queue, cons, prod);
-
-    max_agg_queues = MAX_AGG_QS(sc);
-
-    KASSERT((queue < max_agg_queues),
-            ("fp[%02d] invalid aggr queue (%d >= %d)!",
-             fp->index, queue, max_agg_queues));
-
-    KASSERT((tpa_info->state == BXE_TPA_STATE_STOP),
-            ("fp[%02d].tpa[%02d] starting aggr on queue not stopped!",
-             fp->index, queue));
-
-    /* copy the existing mbuf and mapping from the TPA pool */
-    tmp_bd = tpa_info->bd;
-
-    if (tmp_bd.m == NULL) {
-        uint32_t *tmp;
-
-        tmp = (uint32_t *)cqe;
-
-        BLOGE(sc, "fp[%02d].tpa[%02d] cons[%d] prod[%d]mbuf not allocated!\n",
-              fp->index, queue, cons, prod);
-        BLOGE(sc, "cqe [0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x]\n",
-            *tmp, *(tmp+1), *(tmp+2), *(tmp+3), *(tmp+4), *(tmp+5), *(tmp+6), *(tmp+7)); 
-            
-        /* XXX Error handling? */
-        return;
-    }
-
-    /* change the TPA queue to the start state */
-    tpa_info->state            = BXE_TPA_STATE_START;
-    tpa_info->placement_offset = cqe->placement_offset;
-    tpa_info->parsing_flags    = le16toh(cqe->pars_flags.flags);
-    tpa_info->vlan_tag         = le16toh(cqe->vlan_tag);
-    tpa_info->len_on_bd        = le16toh(cqe->len_on_bd);
-
-    fp->rx_tpa_queue_used |= (1 << queue);
-
-    /*
-     * If all the buffer descriptors are filled with mbufs then fill in
-     * the current consumer index with a new BD. Else if a maximum Rx
-     * buffer limit is imposed then fill in the next producer index.
-     */
-    index = (sc->max_rx_bufs != RX_BD_USABLE) ?
-                prod : cons;
-
-    /* move the received mbuf and mapping to TPA pool */
-    tpa_info->bd = fp->rx_mbuf_chain[cons];
-
-    /* release any existing RX BD mbuf mappings */
-    if (cons != index) {
-        rx_buf = &fp->rx_mbuf_chain[cons];
-
-        if (rx_buf->m_map != NULL) {
-            bus_dmamap_sync(fp->rx_mbuf_tag, rx_buf->m_map,
-                            BUS_DMASYNC_POSTREAD);
-            bus_dmamap_unload(fp->rx_mbuf_tag, rx_buf->m_map);
-        }
-
-        /*
-         * We get here when the maximum number of rx buffers is less than
-         * RX_BD_USABLE. The mbuf is already saved above so it's OK to NULL
-         * it out here without concern of a memory leak.
-         */
-        fp->rx_mbuf_chain[cons].m = NULL;
-    }
-
-    /* update the Rx SW BD with the mbuf info from the TPA pool */
-    fp->rx_mbuf_chain[index] = tmp_bd;
-
-    /* update the Rx BD with the empty mbuf phys address from the TPA pool */
-    rx_bd = &fp->rx_chain[index];
-    rx_bd->addr_hi = htole32(U64_HI(tpa_info->seg.ds_addr));
-    rx_bd->addr_lo = htole32(U64_LO(tpa_info->seg.ds_addr));
-}
-
-/*
- * When a TPA aggregation is completed, loop through the individual mbufs
- * of the aggregation, combining them into a single mbuf which will be sent
- * up the stack. Refill all freed SGEs with mbufs as we go along.
- */
-static int
-bxe_fill_frag_mbuf(struct bxe_softc          *sc,
-                   struct bxe_fastpath       *fp,
-                   struct bxe_sw_tpa_info    *tpa_info,
-                   uint16_t                  queue,
-                   uint16_t                  pages,
-                   struct mbuf               *m,
-			       struct eth_end_agg_rx_cqe *cqe,
-                   uint16_t                  cqe_idx)
-{
-    struct mbuf *m_frag;
-    uint32_t frag_len, frag_size, i;
-    uint16_t sge_idx;
-    int rc = 0;
-    int j;
-
-    frag_size = le16toh(cqe->pkt_len) - tpa_info->len_on_bd;
-
-    BLOGD(sc, DBG_LRO,
-          "fp[%02d].tpa[%02d] TPA fill len_on_bd=%d frag_size=%d pages=%d\n",
-          fp->index, queue, tpa_info->len_on_bd, frag_size, pages);
-
-    /* make sure the aggregated frame is not too big to handle */
-    if (pages > 8 * PAGES_PER_SGE) {
-
-        uint32_t *tmp = (uint32_t *)cqe;
-
-        BLOGE(sc, "fp[%02d].sge[0x%04x] has too many pages (%d)! "
-                  "pkt_len=%d len_on_bd=%d frag_size=%d\n",
-              fp->index, cqe_idx, pages, le16toh(cqe->pkt_len),
-              tpa_info->len_on_bd, frag_size);
-
-        BLOGE(sc, "cqe [0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x 0x%08x]\n",
-            *tmp, *(tmp+1), *(tmp+2), *(tmp+3), *(tmp+4), *(tmp+5), *(tmp+6), *(tmp+7)); 
-
-        bxe_panic(sc, ("sge page count error\n"));
-        return (EINVAL);
-    }
-
-    /*
-     * Scan through the scatter gather list pulling individual mbufs into a
-     * single mbuf for the host stack.
-     */
-    for (i = 0, j = 0; i < pages; i += PAGES_PER_SGE, j++) {
-        sge_idx = RX_SGE(le16toh(cqe->sgl_or_raw_data.sgl[j]));
-
-        /*
-         * Firmware gives the indices of the SGE as if the ring is an array
-         * (meaning that the "next" element will consume 2 indices).
-         */
-        frag_len = min(frag_size, (uint32_t)(SGE_PAGES));
-
-        BLOGD(sc, DBG_LRO, "fp[%02d].tpa[%02d] TPA fill i=%d j=%d "
-                           "sge_idx=%d frag_size=%d frag_len=%d\n",
-              fp->index, queue, i, j, sge_idx, frag_size, frag_len);
-
-        m_frag = fp->rx_sge_mbuf_chain[sge_idx].m;
-
-        /* allocate a new mbuf for the SGE */
-        rc = bxe_alloc_rx_sge_mbuf(fp, sge_idx);
-        if (rc) {
-            /* Leave all remaining SGEs in the ring! */
-            return (rc);
-        }
-
-        /* update the fragment length */
-        m_frag->m_len = frag_len;
-
-        /* concatenate the fragment to the head mbuf */
-        m_cat(m, m_frag);
-        fp->eth_q_stats.mbuf_alloc_sge--;
-
-        /* update the TPA mbuf size and remaining fragment size */
-        m->m_pkthdr.len += frag_len;
-        frag_size -= frag_len;
-    }
-
-    BLOGD(sc, DBG_LRO,
-          "fp[%02d].tpa[%02d] TPA fill done frag_size=%d\n",
-          fp->index, queue, frag_size);
-
-    return (rc);
-}
-
-static inline void
-bxe_clear_sge_mask_next_elems(struct bxe_fastpath *fp)
-{
-    int i, j;
-
-    for (i = 1; i <= RX_SGE_NUM_PAGES; i++) {
-        int idx = RX_SGE_TOTAL_PER_PAGE * i - 1;
-
-        for (j = 0; j < 2; j++) {
-            BIT_VEC64_CLEAR_BIT(fp->sge_mask, idx);
-            idx--;
-        }
-    }
-}
-
-static inline void
-bxe_init_sge_ring_bit_mask(struct bxe_fastpath *fp)
-{
-    /* set the mask to all 1's, it's faster to compare to 0 than to 0xf's */
-    memset(fp->sge_mask, 0xff, sizeof(fp->sge_mask));
-
-    /*
-     * Clear the two last indices in the page to 1. These are the indices that
-     * correspond to the "next" element, hence will never be indicated and
-     * should be removed from the calculations.
-     */
-    bxe_clear_sge_mask_next_elems(fp);
-}
-
-static inline void
-bxe_update_last_max_sge(struct bxe_fastpath *fp,
-                        uint16_t            idx)
-{
-    uint16_t last_max = fp->last_max_sge;
-
-    if (SUB_S16(idx, last_max) > 0) {
-        fp->last_max_sge = idx;
-    }
-}
-
-static inline void
-bxe_update_sge_prod(struct bxe_softc          *sc,
-                    struct bxe_fastpath       *fp,
-                    uint16_t                  sge_len,
-                    union eth_sgl_or_raw_data *cqe)
-{
-    uint16_t last_max, last_elem, first_elem;
-    uint16_t delta = 0;
-    uint16_t i;
-
-    if (!sge_len) {
-        return;
-    }
-
-    /* first mark all used pages */
-    for (i = 0; i < sge_len; i++) {
-        BIT_VEC64_CLEAR_BIT(fp->sge_mask,
-                            RX_SGE(le16toh(cqe->sgl[i])));
-    }
-
-    BLOGD(sc, DBG_LRO,
-          "fp[%02d] fp_cqe->sgl[%d] = %d\n",
-          fp->index, sge_len - 1,
-          le16toh(cqe->sgl[sge_len - 1]));
-
-    /* assume that the last SGE index is the biggest */
-    bxe_update_last_max_sge(fp,
-                            le16toh(cqe->sgl[sge_len - 1]));
-
-    last_max = RX_SGE(fp->last_max_sge);
-    last_elem = last_max >> BIT_VEC64_ELEM_SHIFT;
-    first_elem = RX_SGE(fp->rx_sge_prod) >> BIT_VEC64_ELEM_SHIFT;
-
-    /* if ring is not full */
-    if (last_elem + 1 != first_elem) {
-        last_elem++;
-    }
-
-    /* now update the prod */
-    for (i = first_elem; i != last_elem; i = RX_SGE_NEXT_MASK_ELEM(i)) {
-        if (__predict_true(fp->sge_mask[i])) {
-            break;
-        }
-
-        fp->sge_mask[i] = BIT_VEC64_ELEM_ONE_MASK;
-        delta += BIT_VEC64_ELEM_SZ;
-    }
-
-    if (delta > 0) {
-        fp->rx_sge_prod += delta;
-        /* clear page-end entries */
-        bxe_clear_sge_mask_next_elems(fp);
-    }
-
-    BLOGD(sc, DBG_LRO,
-          "fp[%02d] fp->last_max_sge=%d fp->rx_sge_prod=%d\n",
-          fp->index, fp->last_max_sge, fp->rx_sge_prod);
-}
-
-/*
- * The aggregation on the current TPA queue has completed. Pull the individual
- * mbuf fragments together into a single mbuf, perform all necessary checksum
- * calculations, and send the resuting mbuf to the stack.
- */
-static void
-bxe_tpa_stop(struct bxe_softc          *sc,
-             struct bxe_fastpath       *fp,
-             struct bxe_sw_tpa_info    *tpa_info,
-             uint16_t                  queue,
-             uint16_t                  pages,
-			 struct eth_end_agg_rx_cqe *cqe,
-             uint16_t                  cqe_idx)
-{
-    if_t ifp = sc->ifp;
-    struct mbuf *m;
-    int rc = 0;
-
-    BLOGD(sc, DBG_LRO,
-          "fp[%02d].tpa[%02d] pad=%d pkt_len=%d pages=%d vlan=%d\n",
-          fp->index, queue, tpa_info->placement_offset,
-          le16toh(cqe->pkt_len), pages, tpa_info->vlan_tag);
-
-    m = tpa_info->bd.m;
-
-    /* allocate a replacement before modifying existing mbuf */
-    rc = bxe_alloc_rx_tpa_mbuf(fp, queue);
-    if (rc) {
-        /* drop the frame and log an error */
-        fp->eth_q_stats.rx_soft_errors++;
-        goto bxe_tpa_stop_exit;
-    }
-
-    /* we have a replacement, fixup the current mbuf */
-    m_adj(m, tpa_info->placement_offset);
-    m->m_pkthdr.len = m->m_len = tpa_info->len_on_bd;
-
-    /* mark the checksums valid (taken care of by the firmware) */
-    fp->eth_q_stats.rx_ofld_frames_csum_ip++;
-    fp->eth_q_stats.rx_ofld_frames_csum_tcp_udp++;
-    m->m_pkthdr.csum_data = 0xffff;
-    m->m_pkthdr.csum_flags |= (CSUM_IP_CHECKED |
-                               CSUM_IP_VALID   |
-                               CSUM_DATA_VALID |
-                               CSUM_PSEUDO_HDR);
-
-    /* aggregate all of the SGEs into a single mbuf */
-    rc = bxe_fill_frag_mbuf(sc, fp, tpa_info, queue, pages, m, cqe, cqe_idx);
-    if (rc) {
-        /* drop the packet and log an error */
-        fp->eth_q_stats.rx_soft_errors++;
-        m_freem(m);
-    } else {
-        if (tpa_info->parsing_flags & PARSING_FLAGS_INNER_VLAN_EXIST) {
-            m->m_pkthdr.ether_vtag = tpa_info->vlan_tag;
-            m->m_flags |= M_VLANTAG;
-        }
-
-        /* assign packet to this interface interface */
-        if_setrcvif(m, ifp);
-
-        /* specify what RSS queue was used for this flow */
-        m->m_pkthdr.flowid = fp->index;
-        BXE_SET_FLOWID(m);
-
-        if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
-        fp->eth_q_stats.rx_tpa_pkts++;
-
-        /* pass the frame to the stack */
-        if_input(ifp, m);
-    }
-
-    /* we passed an mbuf up the stack or dropped the frame */
-    fp->eth_q_stats.mbuf_alloc_tpa--;
-
-bxe_tpa_stop_exit:
-
-    fp->rx_tpa_info[queue].state = BXE_TPA_STATE_STOP;
-    fp->rx_tpa_queue_used &= ~(1 << queue);
-}
-
-static uint8_t
-bxe_service_rxsgl(
-                 struct bxe_fastpath *fp,
-                 uint16_t len,
-                 uint16_t lenonbd,
-                 struct mbuf *m,
-                 struct eth_fast_path_rx_cqe *cqe_fp)
-{
-    struct mbuf *m_frag;
-    uint16_t frags, frag_len;
-    uint16_t sge_idx = 0;
-    uint16_t j;
-    uint8_t i, rc = 0;
-    uint32_t frag_size;
-
-    /* adjust the mbuf */
-    m->m_len = lenonbd;
-
-    frag_size =  len - lenonbd;
-    frags = SGE_PAGE_ALIGN(frag_size) >> SGE_PAGE_SHIFT;
-
-    for (i = 0, j = 0; i < frags; i += PAGES_PER_SGE, j++) {
-        sge_idx = RX_SGE(le16toh(cqe_fp->sgl_or_raw_data.sgl[j]));
-
-        m_frag = fp->rx_sge_mbuf_chain[sge_idx].m;
-        frag_len = min(frag_size, (uint32_t)(SGE_PAGE_SIZE));
-        m_frag->m_len = frag_len;
-
-       /* allocate a new mbuf for the SGE */
-        rc = bxe_alloc_rx_sge_mbuf(fp, sge_idx);
-        if (rc) {
-            /* Leave all remaining SGEs in the ring! */
-            return (rc);
-        }
-        fp->eth_q_stats.mbuf_alloc_sge--;
-
-        /* concatenate the fragment to the head mbuf */
-        m_cat(m, m_frag);
-
-        frag_size -= frag_len;
-    }
-
-    bxe_update_sge_prod(fp->sc, fp, frags, &cqe_fp->sgl_or_raw_data);
-
-    return rc;
-}
-
-static uint8_t
-bxe_rxeof(struct bxe_softc    *sc,
-          struct bxe_fastpath *fp)
-{
-    if_t ifp = sc->ifp;
-    uint16_t bd_cons, bd_prod, bd_prod_fw, comp_ring_cons;
-    uint16_t hw_cq_cons, sw_cq_cons, sw_cq_prod;
-    int rx_pkts = 0;
-    int rc = 0;
-
-    BXE_FP_RX_LOCK(fp);
-
-    /* CQ "next element" is of the size of the regular element */
-    hw_cq_cons = le16toh(*fp->rx_cq_cons_sb);
-    if ((hw_cq_cons & RCQ_USABLE_PER_PAGE) == RCQ_USABLE_PER_PAGE) {
-        hw_cq_cons++;
-    }
-
-    bd_cons = fp->rx_bd_cons;
-    bd_prod = fp->rx_bd_prod;
-    bd_prod_fw = bd_prod;
-    sw_cq_cons = fp->rx_cq_cons;
-    sw_cq_prod = fp->rx_cq_prod;
-
-    /*
-     * Memory barrier necessary as speculative reads of the rx
-     * buffer can be ahead of the index in the status block
-     */
-    rmb();
-
-    BLOGD(sc, DBG_RX,
-          "fp[%02d] Rx START hw_cq_cons=%u sw_cq_cons=%u\n",
-          fp->index, hw_cq_cons, sw_cq_cons);
-
-    while (sw_cq_cons != hw_cq_cons) {
-        struct bxe_sw_rx_bd *rx_buf = NULL;
-        union eth_rx_cqe *cqe;
-        struct eth_fast_path_rx_cqe *cqe_fp;
-        uint8_t cqe_fp_flags;
-        enum eth_rx_cqe_type cqe_fp_type;
-        uint16_t len, lenonbd,  pad;
-        struct mbuf *m = NULL;
-
-        comp_ring_cons = RCQ(sw_cq_cons);
-        bd_prod = RX_BD(bd_prod);
-        bd_cons = RX_BD(bd_cons);
-
-        cqe          = &fp->rcq_chain[comp_ring_cons];
-        cqe_fp       = &cqe->fast_path_cqe;
-        cqe_fp_flags = cqe_fp->type_error_flags;
-        cqe_fp_type  = cqe_fp_flags & ETH_FAST_PATH_RX_CQE_TYPE;
-
-        BLOGD(sc, DBG_RX,
-              "fp[%02d] Rx hw_cq_cons=%d hw_sw_cons=%d "
-              "BD prod=%d cons=%d CQE type=0x%x err=0x%x "
-              "status=0x%x rss_hash=0x%x vlan=0x%x len=%u lenonbd=%u\n",
-              fp->index,
-              hw_cq_cons,
-              sw_cq_cons,
-              bd_prod,
-              bd_cons,
-              CQE_TYPE(cqe_fp_flags),
-              cqe_fp_flags,
-              cqe_fp->status_flags,
-              le32toh(cqe_fp->rss_hash_result),
-              le16toh(cqe_fp->vlan_tag),
-              le16toh(cqe_fp->pkt_len_or_gro_seg_len),
-              le16toh(cqe_fp->len_on_bd));
-
-        /* is this a slowpath msg? */
-        if (__predict_false(CQE_TYPE_SLOW(cqe_fp_type))) {
-            bxe_sp_event(sc, fp, cqe);
-            goto next_cqe;
-        }
-
-        rx_buf = &fp->rx_mbuf_chain[bd_cons];
-
-        if (!CQE_TYPE_FAST(cqe_fp_type)) {
-            struct bxe_sw_tpa_info *tpa_info;
-            uint16_t frag_size, pages;
-            uint8_t queue;
-
-            if (CQE_TYPE_START(cqe_fp_type)) {
-                bxe_tpa_start(sc, fp, cqe_fp->queue_index,
-                              bd_cons, bd_prod, cqe_fp);
-                m = NULL; /* packet not ready yet */
-                goto next_rx;
-            }
-
-            KASSERT(CQE_TYPE_STOP(cqe_fp_type),
-                    ("CQE type is not STOP! (0x%x)\n", cqe_fp_type));
-
-            queue = cqe->end_agg_cqe.queue_index;
-            tpa_info = &fp->rx_tpa_info[queue];
-
-            BLOGD(sc, DBG_LRO, "fp[%02d].tpa[%02d] TPA STOP\n",
-                  fp->index, queue);
-
-            frag_size = (le16toh(cqe->end_agg_cqe.pkt_len) -
-                         tpa_info->len_on_bd);
-            pages = SGE_PAGE_ALIGN(frag_size) >> SGE_PAGE_SHIFT;
-
-            bxe_tpa_stop(sc, fp, tpa_info, queue, pages,
-                         &cqe->end_agg_cqe, comp_ring_cons);
-
-            bxe_update_sge_prod(sc, fp, pages, &cqe->end_agg_cqe.sgl_or_raw_data);
-
-            goto next_cqe;
-        }
-
-        /* non TPA */
-
-        /* is this an error packet? */
-        if (__predict_false(cqe_fp_flags &
-                            ETH_FAST_PATH_RX_CQE_PHY_DECODE_ERR_FLG)) {
-            BLOGE(sc, "flags 0x%x rx packet %u\n", cqe_fp_flags, sw_cq_cons);
-            fp->eth_q_stats.rx_soft_errors++;
-            goto next_rx;
-        }
-
-        len = le16toh(cqe_fp->pkt_len_or_gro_seg_len);
-        lenonbd = le16toh(cqe_fp->len_on_bd);
-        pad = cqe_fp->placement_offset;
-
-        m = rx_buf->m;
-
-        if (__predict_false(m == NULL)) {
-            BLOGE(sc, "No mbuf in rx chain descriptor %d for fp[%02d]\n",
-                  bd_cons, fp->index);
-            goto next_rx;
-        }
-
-        /* XXX double copy if packet length under a threshold */
-
-        /*
-         * If all the buffer descriptors are filled with mbufs then fill in
-         * the current consumer index with a new BD. Else if a maximum Rx
-         * buffer limit is imposed then fill in the next producer index.
-         */
-        rc = bxe_alloc_rx_bd_mbuf(fp, bd_cons,
-                                  (sc->max_rx_bufs != RX_BD_USABLE) ?
-                                      bd_prod : bd_cons);
-        if (rc != 0) {
-
-            /* we simply reuse the received mbuf and don't post it to the stack */
-            m = NULL;
-
-            BLOGE(sc, "mbuf alloc fail for fp[%02d] rx chain (%d)\n",
-                  fp->index, rc);
-            fp->eth_q_stats.rx_soft_errors++;
-
-            if (sc->max_rx_bufs != RX_BD_USABLE) {
-                /* copy this consumer index to the producer index */
-                memcpy(&fp->rx_mbuf_chain[bd_prod], rx_buf,
-                       sizeof(struct bxe_sw_rx_bd));
-                memset(rx_buf, 0, sizeof(struct bxe_sw_rx_bd));
-            }
-
-            goto next_rx;
-        }
-
-        /* current mbuf was detached from the bd */
-        fp->eth_q_stats.mbuf_alloc_rx--;
-
-        /* we allocated a replacement mbuf, fixup the current one */
-        m_adj(m, pad);
-        m->m_pkthdr.len = m->m_len = len;
-
-        if ((len > 60) && (len > lenonbd)) {
-            fp->eth_q_stats.rx_bxe_service_rxsgl++;
-            rc = bxe_service_rxsgl(fp, len, lenonbd, m, cqe_fp);
-            if (rc)
-                break;
-            fp->eth_q_stats.rx_jumbo_sge_pkts++;
-        } else if (lenonbd < len) {
-            fp->eth_q_stats.rx_erroneous_jumbo_sge_pkts++;
-        }
-
-        /* assign packet to this interface interface */
-	if_setrcvif(m, ifp);
-
-        /* assume no hardware checksum has complated */
-        m->m_pkthdr.csum_flags = 0;
-
-        /* validate checksum if offload enabled */
-        if (if_getcapenable(ifp) & IFCAP_RXCSUM) {
-            /* check for a valid IP frame */
-            if (!(cqe->fast_path_cqe.status_flags &
-                  ETH_FAST_PATH_RX_CQE_IP_XSUM_NO_VALIDATION_FLG)) {
-                m->m_pkthdr.csum_flags |= CSUM_IP_CHECKED;
-                if (__predict_false(cqe_fp_flags &
-                                    ETH_FAST_PATH_RX_CQE_IP_BAD_XSUM_FLG)) {
-                    fp->eth_q_stats.rx_hw_csum_errors++;
-                } else {
-                    fp->eth_q_stats.rx_ofld_frames_csum_ip++;
-                    m->m_pkthdr.csum_flags |= CSUM_IP_VALID;
-                }
-            }
-
-            /* check for a valid TCP/UDP frame */
-            if (!(cqe->fast_path_cqe.status_flags &
-                  ETH_FAST_PATH_RX_CQE_L4_XSUM_NO_VALIDATION_FLG)) {
-                if (__predict_false(cqe_fp_flags &
-                                    ETH_FAST_PATH_RX_CQE_L4_BAD_XSUM_FLG)) {
-                    fp->eth_q_stats.rx_hw_csum_errors++;
-                } else {
-                    fp->eth_q_stats.rx_ofld_frames_csum_tcp_udp++;
-                    m->m_pkthdr.csum_data = 0xFFFF;
-                    m->m_pkthdr.csum_flags |= (CSUM_DATA_VALID |
-                                               CSUM_PSEUDO_HDR);
-                }
-            }
-        }
-
-        /* if there is a VLAN tag then flag that info */
-        if (cqe->fast_path_cqe.pars_flags.flags & PARSING_FLAGS_INNER_VLAN_EXIST) {
-            m->m_pkthdr.ether_vtag = cqe->fast_path_cqe.vlan_tag;
-            m->m_flags |= M_VLANTAG;
-        }
-
-        /* specify what RSS queue was used for this flow */
-        m->m_pkthdr.flowid = fp->index;
-        BXE_SET_FLOWID(m);
-
-next_rx:
-
-        bd_cons    = RX_BD_NEXT(bd_cons);
-        bd_prod    = RX_BD_NEXT(bd_prod);
-        bd_prod_fw = RX_BD_NEXT(bd_prod_fw);
-
-        /* pass the frame to the stack */
-        if (__predict_true(m != NULL)) {
-            if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
-            rx_pkts++;
-            if_input(ifp, m);
-        }
-
-next_cqe:
-
-        sw_cq_prod = RCQ_NEXT(sw_cq_prod);
-        sw_cq_cons = RCQ_NEXT(sw_cq_cons);
-
-        /* limit spinning on the queue */
-        if (rc != 0)
-            break;
-
-        if (rx_pkts == sc->rx_budget) {
-            fp->eth_q_stats.rx_budget_reached++;
-            break;
-        }
-    } /* while work to do */
-
-    fp->rx_bd_cons = bd_cons;
-    fp->rx_bd_prod = bd_prod_fw;
-    fp->rx_cq_cons = sw_cq_cons;
-    fp->rx_cq_prod = sw_cq_prod;
-
-    /* Update producers */
-    bxe_update_rx_prod(sc, fp, bd_prod_fw, sw_cq_prod, fp->rx_sge_prod);
-
-    fp->eth_q_stats.rx_pkts += rx_pkts;
-    fp->eth_q_stats.rx_calls++;
-
-    BXE_FP_RX_UNLOCK(fp);
-
-    return (sw_cq_cons != hw_cq_cons);
-}
-
-static uint16_t
-bxe_free_tx_pkt(struct bxe_softc    *sc,
-                struct bxe_fastpath *fp,
-                uint16_t            idx)
-{
-    struct bxe_sw_tx_bd *tx_buf = &fp->tx_mbuf_chain[idx];
-    struct eth_tx_start_bd *tx_start_bd;
-    uint16_t bd_idx = TX_BD(tx_buf->first_bd);
-    uint16_t new_cons;
-    int nbd;
-
-    /* unmap the mbuf from non-paged memory */
-    bus_dmamap_unload(fp->tx_mbuf_tag, tx_buf->m_map);
-
-    tx_start_bd = &fp->tx_chain[bd_idx].start_bd;
-    nbd = le16toh(tx_start_bd->nbd) - 1;
-
-    new_cons = (tx_buf->first_bd + nbd);
-
-    /* free the mbuf */
-    if (__predict_true(tx_buf->m != NULL)) {
-        m_freem(tx_buf->m);
-        fp->eth_q_stats.mbuf_alloc_tx--;
-    } else {
-        fp->eth_q_stats.tx_chain_lost_mbuf++;
-    }
-
-    tx_buf->m = NULL;
-    tx_buf->first_bd = 0;
-
-    return (new_cons);
-}
-
-/* transmit timeout watchdog */
-static int
-bxe_watchdog(struct bxe_softc    *sc,
-             struct bxe_fastpath *fp)
-{
-    BXE_FP_TX_LOCK(fp);
-
-    if ((fp->watchdog_timer == 0) || (--fp->watchdog_timer)) {
-        BXE_FP_TX_UNLOCK(fp);
-        return (0);
-    }
-
-    BLOGE(sc, "TX watchdog timeout on fp[%02d], resetting!\n", fp->index);
-
-    BXE_FP_TX_UNLOCK(fp);
-    BXE_SET_ERROR_BIT(sc, BXE_ERR_TXQ_STUCK);
-    taskqueue_enqueue_timeout(taskqueue_thread,
-        &sc->sp_err_timeout_task, hz/10);
-
-    return (-1);
-}
-
-/* processes transmit completions */
-static uint8_t
-bxe_txeof(struct bxe_softc    *sc,
-          struct bxe_fastpath *fp)
-{
-    if_t ifp = sc->ifp;
-    uint16_t bd_cons, hw_cons, sw_cons, pkt_cons;
-    uint16_t tx_bd_avail;
-
-    BXE_FP_TX_LOCK_ASSERT(fp);
-
-    bd_cons = fp->tx_bd_cons;
-    hw_cons = le16toh(*fp->tx_cons_sb);
-    sw_cons = fp->tx_pkt_cons;
-
-    while (sw_cons != hw_cons) {
-        pkt_cons = TX_BD(sw_cons);
-
-        BLOGD(sc, DBG_TX,
-              "TX: fp[%d]: hw_cons=%u sw_cons=%u pkt_cons=%u\n",
-              fp->index, hw_cons, sw_cons, pkt_cons);
-
-        bd_cons = bxe_free_tx_pkt(sc, fp, pkt_cons);
-
-        sw_cons++;
-    }
-
-    fp->tx_pkt_cons = sw_cons;
-    fp->tx_bd_cons  = bd_cons;
-
-    BLOGD(sc, DBG_TX,
-          "TX done: fp[%d]: hw_cons=%u sw_cons=%u sw_prod=%u\n",
-          fp->index, hw_cons, fp->tx_pkt_cons, fp->tx_pkt_prod);
-
-    mb();
-
-    tx_bd_avail = bxe_tx_avail(sc, fp);
-
-    if (tx_bd_avail < BXE_TX_CLEANUP_THRESHOLD) {
-        if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
-    } else {
-        if_setdrvflagbits(ifp, 0, IFF_DRV_OACTIVE);
-    }
-
-    if (fp->tx_pkt_prod != fp->tx_pkt_cons) {
-        /* reset the watchdog timer if there are pending transmits */
-        fp->watchdog_timer = BXE_TX_TIMEOUT;
-        return (TRUE);
-    } else {
-        /* clear watchdog when there are no pending transmits */
-        fp->watchdog_timer = 0;
-        return (FALSE);
-    }
-}
-
 static void
 bxe_drain_tx_queues(struct bxe_softc *sc)
 {
@@ -3610,11 +2830,6 @@ bxe_drain_tx_queues(struct bxe_softc *sc)
         count = 1000;
 
         while (bxe_has_tx_work(fp)) {
-
-            BXE_FP_TX_LOCK(fp);
-            bxe_txeof(sc, fp);
-            BXE_FP_TX_UNLOCK(fp);
-
             if (count == 0) {
                 BLOGE(sc, "Timeout waiting for fp[%d] "
                           "transmits to complete!\n", i);
@@ -4180,8 +3395,7 @@ unload_error:
     /* disable HW interrupts */
     bxe_int_disable_sync(sc, TRUE);
 
-    /* detach interrupts */
-    bxe_interrupt_detach(sc);
+    bxe_sp_drain(sc);
 
     /* Reset the chip */
     rc = bxe_reset_hw(sc, reset_code);
@@ -4284,20 +3498,8 @@ bxe_nic_unload(struct bxe_softc *sc,
 {
     uint8_t global = FALSE;
     uint32_t val;
-    int i;
 
     BXE_CORE_LOCK_ASSERT(sc);
-
-    if_setdrvflagbits(sc->ifp, 0, IFF_DRV_RUNNING);
-
-    for (i = 0; i < sc->num_queues; i++) {
-        struct bxe_fastpath *fp;
-
-        fp = &sc->fp[i];
-	fp->watchdog_timer = 0;
-        BXE_FP_TX_LOCK(fp);
-        BXE_FP_TX_UNLOCK(fp);
-    }
 
     BLOGD(sc, DBG_LOAD, "Starting NIC unload...\n");
 
@@ -4343,9 +3545,6 @@ bxe_nic_unload(struct bxe_softc *sc,
     sc->state = BXE_STATE_CLOSING_WAITING_HALT;
     mb();
 
-    /* stop tx */
-    bxe_tx_disable(sc);
-
     sc->rx_mode = BXE_RX_MODE_NONE;
     /* XXX set rx mode ??? */
 
@@ -4389,8 +3588,7 @@ bxe_nic_unload(struct bxe_softc *sc,
         /* disable HW interrupts */
         bxe_int_disable_sync(sc, TRUE);
 
-        /* detach interrupts */
-        bxe_interrupt_detach(sc);
+        bxe_sp_drain(sc);
 
         /* Report UNLOAD_DONE to MCP */
         bxe_send_unload_done(sc, FALSE);
@@ -4408,8 +3606,6 @@ bxe_nic_unload(struct bxe_softc *sc,
     sc->sp_state = 0;
 
     sc->port.pmf = 0;
-
-    bxe_free_fp_buffers(sc);
 
     if (IS_PF(sc)) {
         bxe_free_mem(sc);
@@ -4455,10 +3651,10 @@ bxe_nic_unload(struct bxe_softc *sc,
 static int
 bxe_ifmedia_update(if_t ifp)
 {
-    struct bxe_softc *sc = (struct bxe_softc *)if_getsoftc(ifp);
+    struct bxe_softc *sc = iflib_get_softc(if_getsoftc(ifp));
     struct ifmedia *ifm;
 
-    ifm = &sc->ifmedia;
+    ifm = iflib_get_media(sc->ctx);
 
     /* We only support Ethernet media type. */
     if (IFM_TYPE(ifm->ifm_media) != IFM_ETHER) {
@@ -4488,7 +3684,7 @@ bxe_ifmedia_update(if_t ifp)
 static void
 bxe_ifmedia_status(if_t ifp, struct ifmediareq *ifmr)
 {
-    struct bxe_softc *sc = if_getsoftc(ifp);
+    struct bxe_softc *sc = iflib_get_softc(if_getsoftc(ifp));
 
     /* Bug 165447: the 'ifconfig' tool skips printing of the "status: ..."
        line if the IFM_AVALID flag is *NOT* set. So we need to set this
@@ -4523,33 +3719,6 @@ bxe_ifmedia_status(if_t ifp, struct ifmediareq *ifmr)
 
     ifmr->ifm_active |= sc->media;
     return;
-}
-
-static void
-bxe_handle_chip_tq(void *context,
-                   int  pending)
-{
-    struct bxe_softc *sc = (struct bxe_softc *)context;
-    long work = atomic_load_acq_long(&sc->chip_tq_flags);
-
-    switch (work)
-    {
-
-    case CHIP_TQ_REINIT:
-        if (if_getdrvflags(sc->ifp) & IFF_DRV_RUNNING) {
-            /* restart the interface */
-            BLOGD(sc, DBG_LOAD, "Restarting the interface...\n");
-            bxe_periodic_stop(sc);
-            BXE_CORE_LOCK(sc);
-            bxe_stop_locked(sc);
-            bxe_init_locked(sc);
-            BXE_CORE_UNLOCK(sc);
-        }
-        break;
-
-    default:
-        break;
-    }
 }
 
 /*
@@ -4591,1350 +3760,6 @@ bxe_i2c_req(struct bxe_softc *sc,
     }
 
     return ((rc == ELINK_STATUS_OK) ? 0 : EIO);
-}
-
-/*
- * Handles any IOCTL calls from the operating system.
- *
- * Returns:
- *   0 = Success, >0 Failure
- */
-static int
-bxe_ioctl(if_t ifp,
-          u_long       command,
-          caddr_t      data)
-{
-    struct bxe_softc *sc = if_getsoftc(ifp);
-    struct ifreq *ifr = (struct ifreq *)data;
-    int mask = 0;
-    int reinit = 0;
-    int error = 0;
-
-    int mtu_min = (ETH_MIN_PACKET_SIZE - ETH_HLEN);
-    int mtu_max = (MJUM9BYTES - ETH_OVERHEAD - IP_HEADER_ALIGNMENT_PADDING);
-
-    switch (command)
-    {
-    case SIOCSIFMTU:
-        BLOGD(sc, DBG_IOCTL, "Received SIOCSIFMTU ioctl (mtu=%d)\n",
-              ifr->ifr_mtu);
-
-        if (sc->mtu == ifr->ifr_mtu) {
-            /* nothing to change */
-            break;
-        }
-
-        if ((ifr->ifr_mtu < mtu_min) || (ifr->ifr_mtu > mtu_max)) {
-            BLOGE(sc, "Unsupported MTU size %d (range is %d-%d)\n",
-                  ifr->ifr_mtu, mtu_min, mtu_max);
-            error = EINVAL;
-            break;
-        }
-
-        atomic_store_rel_int((volatile unsigned int *)&sc->mtu,
-                             (unsigned long)ifr->ifr_mtu);
-	/* 
-        atomic_store_rel_long((volatile unsigned long *)&if_getmtu(ifp),
-                              (unsigned long)ifr->ifr_mtu);
-	XXX - Not sure why it needs to be atomic
-	*/
-	if_setmtu(ifp, ifr->ifr_mtu);
-        reinit = 1;
-        break;
-
-    case SIOCSIFFLAGS:
-        /* toggle the interface state up or down */
-        BLOGD(sc, DBG_IOCTL, "Received SIOCSIFFLAGS ioctl\n");
-
-	BXE_CORE_LOCK(sc);
-        /* check if the interface is up */
-        if (if_getflags(ifp) & IFF_UP) {
-            if (if_getdrvflags(ifp) & IFF_DRV_RUNNING) {
-                /* set the receive mode flags */
-                bxe_set_rx_mode(sc);
-            } else if(sc->state != BXE_STATE_DISABLED) {
-		bxe_init_locked(sc);
-            }
-        } else {
-            if (if_getdrvflags(ifp) & IFF_DRV_RUNNING) {
-		bxe_periodic_stop(sc);
-		bxe_stop_locked(sc);
-            }
-        }
-	BXE_CORE_UNLOCK(sc);
-
-        break;
-
-    case SIOCADDMULTI:
-    case SIOCDELMULTI:
-        /* add/delete multicast addresses */
-        BLOGD(sc, DBG_IOCTL, "Received SIOCADDMULTI/SIOCDELMULTI ioctl\n");
-
-        /* check if the interface is up */
-        if (if_getdrvflags(ifp) & IFF_DRV_RUNNING) {
-            /* set the receive mode flags */
-	    BXE_CORE_LOCK(sc);
-            bxe_set_rx_mode(sc);
-	    BXE_CORE_UNLOCK(sc); 
-        }
-
-        break;
-
-    case SIOCSIFCAP:
-        /* find out which capabilities have changed */
-        mask = (ifr->ifr_reqcap ^ if_getcapenable(ifp));
-
-        BLOGD(sc, DBG_IOCTL, "Received SIOCSIFCAP ioctl (mask=0x%08x)\n",
-              mask);
-
-        /* toggle the LRO capabilites enable flag */
-        if (mask & IFCAP_LRO) {
-	    if_togglecapenable(ifp, IFCAP_LRO);
-            BLOGD(sc, DBG_IOCTL, "Turning LRO %s\n",
-                  (if_getcapenable(ifp) & IFCAP_LRO) ? "ON" : "OFF");
-            reinit = 1;
-        }
-
-        /* toggle the TXCSUM checksum capabilites enable flag */
-        if (mask & IFCAP_TXCSUM) {
-	    if_togglecapenable(ifp, IFCAP_TXCSUM);
-            BLOGD(sc, DBG_IOCTL, "Turning TXCSUM %s\n",
-                  (if_getcapenable(ifp) & IFCAP_TXCSUM) ? "ON" : "OFF");
-            if (if_getcapenable(ifp) & IFCAP_TXCSUM) {
-                if_sethwassistbits(ifp, (CSUM_IP      | 
-                                    CSUM_TCP      |
-                                    CSUM_UDP      |
-                                    CSUM_TSO      |
-                                    CSUM_TCP_IPV6 |
-                                    CSUM_UDP_IPV6), 0);
-            } else {
-		if_clearhwassist(ifp); /* XXX */
-            }
-        }
-
-        /* toggle the RXCSUM checksum capabilities enable flag */
-        if (mask & IFCAP_RXCSUM) {
-	    if_togglecapenable(ifp, IFCAP_RXCSUM);
-            BLOGD(sc, DBG_IOCTL, "Turning RXCSUM %s\n",
-                  (if_getcapenable(ifp) & IFCAP_RXCSUM) ? "ON" : "OFF");
-            if (if_getcapenable(ifp) & IFCAP_RXCSUM) {
-                if_sethwassistbits(ifp, (CSUM_IP      |
-                                    CSUM_TCP      |
-                                    CSUM_UDP      |
-                                    CSUM_TSO      |
-                                    CSUM_TCP_IPV6 |
-                                    CSUM_UDP_IPV6), 0);
-            } else {
-		if_clearhwassist(ifp); /* XXX */
-            }
-        }
-
-        /* toggle TSO4 capabilities enabled flag */
-        if (mask & IFCAP_TSO4) {
-            if_togglecapenable(ifp, IFCAP_TSO4);
-            BLOGD(sc, DBG_IOCTL, "Turning TSO4 %s\n",
-                  (if_getcapenable(ifp) & IFCAP_TSO4) ? "ON" : "OFF");
-        }
-
-        /* toggle TSO6 capabilities enabled flag */
-        if (mask & IFCAP_TSO6) {
-	    if_togglecapenable(ifp, IFCAP_TSO6);
-            BLOGD(sc, DBG_IOCTL, "Turning TSO6 %s\n",
-                  (if_getcapenable(ifp) & IFCAP_TSO6) ? "ON" : "OFF");
-        }
-
-        /* toggle VLAN_HWTSO capabilities enabled flag */
-        if (mask & IFCAP_VLAN_HWTSO) {
-
-	    if_togglecapenable(ifp, IFCAP_VLAN_HWTSO);
-            BLOGD(sc, DBG_IOCTL, "Turning VLAN_HWTSO %s\n",
-                  (if_getcapenable(ifp) & IFCAP_VLAN_HWTSO) ? "ON" : "OFF");
-        }
-
-        /* toggle VLAN_HWCSUM capabilities enabled flag */
-        if (mask & IFCAP_VLAN_HWCSUM) {
-            /* XXX investigate this... */
-            BLOGE(sc, "Changing VLAN_HWCSUM is not supported!\n");
-            error = EINVAL;
-        }
-
-        /* toggle VLAN_MTU capabilities enable flag */
-        if (mask & IFCAP_VLAN_MTU) {
-            /* XXX investigate this... */
-            BLOGE(sc, "Changing VLAN_MTU is not supported!\n");
-            error = EINVAL;
-        }
-
-        /* toggle VLAN_HWTAGGING capabilities enabled flag */
-        if (mask & IFCAP_VLAN_HWTAGGING) {
-            /* XXX investigate this... */
-            BLOGE(sc, "Changing VLAN_HWTAGGING is not supported!\n");
-            error = EINVAL;
-        }
-
-        /* toggle VLAN_HWFILTER capabilities enabled flag */
-        if (mask & IFCAP_VLAN_HWFILTER) {
-            /* XXX investigate this... */
-            BLOGE(sc, "Changing VLAN_HWFILTER is not supported!\n");
-            error = EINVAL;
-        }
-
-        /* XXX not yet...
-         * IFCAP_WOL_MAGIC
-         */
-
-        break;
-
-    case SIOCSIFMEDIA:
-    case SIOCGIFMEDIA:
-        /* set/get interface media */
-        BLOGD(sc, DBG_IOCTL,
-              "Received SIOCSIFMEDIA/SIOCGIFMEDIA ioctl (cmd=%lu)\n",
-              (command & 0xff));
-        error = ifmedia_ioctl(ifp, ifr, &sc->ifmedia, command);
-        break;
-
-    case SIOCGI2C:
-    {
-        struct ifi2creq i2c;
-
-        BLOGD(sc, DBG_IOCTL, "Received SIOCGI2C ioctl\n");
-
-        error = copyin(ifr_data_get_ptr(ifr), &i2c, sizeof(i2c));
-        if (error) {
-            break;
-        }
-
-        error = bxe_i2c_req(sc, &i2c);
-        if (error) {
-            break;
-        }
-
-        error = copyout(&i2c, ifr_data_get_ptr(ifr), sizeof(i2c));
-        break;
-    }
-
-    default:
-        BLOGD(sc, DBG_IOCTL, "Received Unknown Ioctl (cmd=%lu)\n",
-              (command & 0xff));
-        error = ether_ioctl(ifp, command, data);
-        break;
-    }
-
-    if (reinit && (if_getdrvflags(sc->ifp) & IFF_DRV_RUNNING)) {
-        BLOGD(sc, DBG_LOAD | DBG_IOCTL,
-              "Re-initializing hardware from IOCTL change\n");
-	bxe_periodic_stop(sc);
-	BXE_CORE_LOCK(sc);
-	bxe_stop_locked(sc);
-	bxe_init_locked(sc);
-	BXE_CORE_UNLOCK(sc);
-    }
-
-    return (error);
-}
-
-static __noinline void
-bxe_dump_mbuf(struct bxe_softc *sc,
-              struct mbuf      *m,
-              uint8_t          contents)
-{
-    char * type;
-    int i = 0;
-
-    if (!(sc->debug & DBG_MBUF)) {
-        return;
-    }
-
-    if (m == NULL) {
-        BLOGD(sc, DBG_MBUF, "mbuf: null pointer\n");
-        return;
-    }
-
-    while (m) {
-
-        BLOGD(sc, DBG_MBUF,
-              "%02d: mbuf=%p m_len=%d m_flags=0x%b m_data=%p\n",
-              i, m, m->m_len, m->m_flags, M_FLAG_BITS, m->m_data);
-
-        if (m->m_flags & M_PKTHDR) {
-             BLOGD(sc, DBG_MBUF,
-                   "%02d: - m_pkthdr: tot_len=%d flags=0x%b csum_flags=%b\n",
-                   i, m->m_pkthdr.len, m->m_flags, M_FLAG_BITS,
-                   (int)m->m_pkthdr.csum_flags, CSUM_BITS);
-        }
-
-        if (m->m_flags & M_EXT) {
-            switch (m->m_ext.ext_type) {
-            case EXT_CLUSTER:    type = "EXT_CLUSTER";    break;
-            case EXT_SFBUF:      type = "EXT_SFBUF";      break;
-            case EXT_JUMBOP:     type = "EXT_JUMBOP";     break;
-            case EXT_JUMBO9:     type = "EXT_JUMBO9";     break;
-            case EXT_JUMBO16:    type = "EXT_JUMBO16";    break;
-            case EXT_PACKET:     type = "EXT_PACKET";     break;
-            case EXT_MBUF:       type = "EXT_MBUF";       break;
-            case EXT_NET_DRV:    type = "EXT_NET_DRV";    break;
-            case EXT_MOD_TYPE:   type = "EXT_MOD_TYPE";   break;
-            case EXT_DISPOSABLE: type = "EXT_DISPOSABLE"; break;
-            case EXT_EXTREF:     type = "EXT_EXTREF";     break;
-            default:             type = "UNKNOWN";        break;
-            }
-
-            BLOGD(sc, DBG_MBUF,
-                  "%02d: - m_ext: %p ext_size=%d type=%s\n",
-                  i, m->m_ext.ext_buf, m->m_ext.ext_size, type);
-        }
-
-        if (contents) {
-            bxe_dump_mbuf_data(sc, "mbuf data", m, TRUE);
-        }
-
-        m = m->m_next;
-        i++;
-    }
-}
-
-/*
- * Checks to ensure the 13 bd sliding window is >= MSS for TSO.
- * Check that (13 total bds - 3 bds) = 10 bd window >= MSS.
- * The window: 3 bds are = 1 for headers BD + 2 for parse BD and last BD
- * The headers comes in a separate bd in FreeBSD so 13-3=10.
- * Returns: 0 if OK to send, 1 if packet needs further defragmentation
- */
-static int
-bxe_chktso_window(struct bxe_softc  *sc,
-                  int               nsegs,
-                  bus_dma_segment_t *segs,
-                  struct mbuf       *m)
-{
-    uint32_t num_wnds, wnd_size, wnd_sum;
-    int32_t frag_idx, wnd_idx;
-    unsigned short lso_mss;
-
-    wnd_sum = 0;
-    wnd_size = 10;
-    num_wnds = nsegs - wnd_size;
-    lso_mss = htole16(m->m_pkthdr.tso_segsz);
-
-    /*
-     * Total header lengths Eth+IP+TCP in first FreeBSD mbuf so calculate the
-     * first window sum of data while skipping the first assuming it is the
-     * header in FreeBSD.
-     */
-    for (frag_idx = 1; (frag_idx <= wnd_size); frag_idx++) {
-        wnd_sum += htole16(segs[frag_idx].ds_len);
-    }
-
-    /* check the first 10 bd window size */
-    if (wnd_sum < lso_mss) {
-        return (1);
-    }
-
-    /* run through the windows */
-    for (wnd_idx = 0; wnd_idx < num_wnds; wnd_idx++, frag_idx++) {
-        /* subtract the first mbuf->m_len of the last wndw(-header) */
-        wnd_sum -= htole16(segs[wnd_idx+1].ds_len);
-        /* add the next mbuf len to the len of our new window */
-        wnd_sum += htole16(segs[frag_idx].ds_len);
-        if (wnd_sum < lso_mss) {
-            return (1);
-        }
-    }
-
-    return (0);
-}
-
-static uint8_t
-bxe_set_pbd_csum_e2(struct bxe_fastpath *fp,
-                    struct mbuf         *m,
-                    uint32_t            *parsing_data)
-{
-    struct ether_vlan_header *eh = NULL;
-    struct ip *ip4 = NULL;
-    struct ip6_hdr *ip6 = NULL;
-    caddr_t ip = NULL;
-    struct tcphdr *th = NULL;
-    int e_hlen, ip_hlen, l4_off;
-    uint16_t proto;
-
-    if (m->m_pkthdr.csum_flags == CSUM_IP) {
-        /* no L4 checksum offload needed */
-        return (0);
-    }
-
-    /* get the Ethernet header */
-    eh = mtod(m, struct ether_vlan_header *);
-
-    /* handle VLAN encapsulation if present */
-    if (eh->evl_encap_proto == htons(ETHERTYPE_VLAN)) {
-        e_hlen = (ETHER_HDR_LEN + ETHER_VLAN_ENCAP_LEN);
-        proto  = ntohs(eh->evl_proto);
-    } else {
-        e_hlen = ETHER_HDR_LEN;
-        proto  = ntohs(eh->evl_encap_proto);
-    }
-
-    switch (proto) {
-    case ETHERTYPE_IP:
-        /* get the IP header, if mbuf len < 20 then header in next mbuf */
-        ip4 = (m->m_len < sizeof(struct ip)) ?
-                  (struct ip *)m->m_next->m_data :
-                  (struct ip *)(m->m_data + e_hlen);
-        /* ip_hl is number of 32-bit words */
-        ip_hlen = (ip4->ip_hl << 2);
-        ip = (caddr_t)ip4;
-        break;
-    case ETHERTYPE_IPV6:
-        /* get the IPv6 header, if mbuf len < 40 then header in next mbuf */
-        ip6 = (m->m_len < sizeof(struct ip6_hdr)) ?
-                  (struct ip6_hdr *)m->m_next->m_data :
-                  (struct ip6_hdr *)(m->m_data + e_hlen);
-        /* XXX cannot support offload with IPv6 extensions */
-        ip_hlen = sizeof(struct ip6_hdr);
-        ip = (caddr_t)ip6;
-        break;
-    default:
-        /* We can't offload in this case... */
-        /* XXX error stat ??? */
-        return (0);
-    }
-
-    /* XXX assuming L4 header is contiguous to IPv4/IPv6 in the same mbuf */
-    l4_off = (e_hlen + ip_hlen);
-
-    *parsing_data |=
-        (((l4_off >> 1) << ETH_TX_PARSE_BD_E2_L4_HDR_START_OFFSET_W_SHIFT) &
-         ETH_TX_PARSE_BD_E2_L4_HDR_START_OFFSET_W);
-
-    if (m->m_pkthdr.csum_flags & (CSUM_TCP |
-                                  CSUM_TSO |
-                                  CSUM_TCP_IPV6)) {
-        fp->eth_q_stats.tx_ofld_frames_csum_tcp++;
-        th = (struct tcphdr *)(ip + ip_hlen);
-        /* th_off is number of 32-bit words */
-        *parsing_data |= ((th->th_off <<
-                           ETH_TX_PARSE_BD_E2_TCP_HDR_LENGTH_DW_SHIFT) &
-                          ETH_TX_PARSE_BD_E2_TCP_HDR_LENGTH_DW);
-        return (l4_off + (th->th_off << 2)); /* entire header length */
-    } else if (m->m_pkthdr.csum_flags & (CSUM_UDP |
-                                         CSUM_UDP_IPV6)) {
-        fp->eth_q_stats.tx_ofld_frames_csum_udp++;
-        return (l4_off + sizeof(struct udphdr)); /* entire header length */
-    } else {
-        /* XXX error stat ??? */
-        return (0);
-    }
-}
-
-static uint8_t
-bxe_set_pbd_csum(struct bxe_fastpath        *fp,
-                 struct mbuf                *m,
-                 struct eth_tx_parse_bd_e1x *pbd)
-{
-    struct ether_vlan_header *eh = NULL;
-    struct ip *ip4 = NULL;
-    struct ip6_hdr *ip6 = NULL;
-    caddr_t ip = NULL;
-    struct tcphdr *th = NULL;
-    struct udphdr *uh = NULL;
-    int e_hlen, ip_hlen;
-    uint16_t proto;
-    uint8_t hlen;
-    uint16_t tmp_csum;
-    uint32_t *tmp_uh;
-
-    /* get the Ethernet header */
-    eh = mtod(m, struct ether_vlan_header *);
-
-    /* handle VLAN encapsulation if present */
-    if (eh->evl_encap_proto == htons(ETHERTYPE_VLAN)) {
-        e_hlen = (ETHER_HDR_LEN + ETHER_VLAN_ENCAP_LEN);
-        proto  = ntohs(eh->evl_proto);
-    } else {
-        e_hlen = ETHER_HDR_LEN;
-        proto  = ntohs(eh->evl_encap_proto);
-    }
-
-    switch (proto) {
-    case ETHERTYPE_IP:
-        /* get the IP header, if mbuf len < 20 then header in next mbuf */
-        ip4 = (m->m_len < sizeof(struct ip)) ?
-                  (struct ip *)m->m_next->m_data :
-                  (struct ip *)(m->m_data + e_hlen);
-        /* ip_hl is number of 32-bit words */
-        ip_hlen = (ip4->ip_hl << 1);
-        ip = (caddr_t)ip4;
-        break;
-    case ETHERTYPE_IPV6:
-        /* get the IPv6 header, if mbuf len < 40 then header in next mbuf */
-        ip6 = (m->m_len < sizeof(struct ip6_hdr)) ?
-                  (struct ip6_hdr *)m->m_next->m_data :
-                  (struct ip6_hdr *)(m->m_data + e_hlen);
-        /* XXX cannot support offload with IPv6 extensions */
-        ip_hlen = (sizeof(struct ip6_hdr) >> 1);
-        ip = (caddr_t)ip6;
-        break;
-    default:
-        /* We can't offload in this case... */
-        /* XXX error stat ??? */
-        return (0);
-    }
-
-    hlen = (e_hlen >> 1);
-
-    /* note that rest of global_data is indirectly zeroed here */
-    if (m->m_flags & M_VLANTAG) {
-        pbd->global_data =
-            htole16(hlen | (1 << ETH_TX_PARSE_BD_E1X_LLC_SNAP_EN_SHIFT));
-    } else {
-        pbd->global_data = htole16(hlen);
-    }
-
-    pbd->ip_hlen_w = ip_hlen;
-
-    hlen += pbd->ip_hlen_w;
-
-    /* XXX assuming L4 header is contiguous to IPv4/IPv6 in the same mbuf */
-
-    if (m->m_pkthdr.csum_flags & (CSUM_TCP |
-                                  CSUM_TSO |
-                                  CSUM_TCP_IPV6)) {
-        th = (struct tcphdr *)(ip + (ip_hlen << 1));
-        /* th_off is number of 32-bit words */
-        hlen += (uint16_t)(th->th_off << 1);
-    } else if (m->m_pkthdr.csum_flags & (CSUM_UDP |
-                                         CSUM_UDP_IPV6)) {
-        uh = (struct udphdr *)(ip + (ip_hlen << 1));
-        hlen += (sizeof(struct udphdr) / 2);
-    } else {
-        /* valid case as only CSUM_IP was set */
-        return (0);
-    }
-
-    pbd->total_hlen_w = htole16(hlen);
-
-    if (m->m_pkthdr.csum_flags & (CSUM_TCP |
-                                  CSUM_TSO |
-                                  CSUM_TCP_IPV6)) {
-        fp->eth_q_stats.tx_ofld_frames_csum_tcp++;
-        pbd->tcp_pseudo_csum = ntohs(th->th_sum);
-    } else if (m->m_pkthdr.csum_flags & (CSUM_UDP |
-                                         CSUM_UDP_IPV6)) {
-        fp->eth_q_stats.tx_ofld_frames_csum_udp++;
-
-        /*
-         * Everest1 (i.e. 57710, 57711, 57711E) does not natively support UDP
-         * checksums and does not know anything about the UDP header and where
-         * the checksum field is located. It only knows about TCP. Therefore
-         * we "lie" to the hardware for outgoing UDP packets w/ checksum
-         * offload. Since the checksum field offset for TCP is 16 bytes and
-         * for UDP it is 6 bytes we pass a pointer to the hardware that is 10
-         * bytes less than the start of the UDP header. This allows the
-         * hardware to write the checksum in the correct spot. But the
-         * hardware will compute a checksum which includes the last 10 bytes
-         * of the IP header. To correct this we tweak the stack computed
-         * pseudo checksum by folding in the calculation of the inverse
-         * checksum for those final 10 bytes of the IP header. This allows
-         * the correct checksum to be computed by the hardware.
-         */
-
-        /* set pointer 10 bytes before UDP header */
-        tmp_uh = (uint32_t *)((uint8_t *)uh - 10);
-
-        /* calculate a pseudo header checksum over the first 10 bytes */
-        tmp_csum = in_pseudo(*tmp_uh,
-                             *(tmp_uh + 1),
-                             *(uint16_t *)(tmp_uh + 2));
-
-        pbd->tcp_pseudo_csum = ntohs(in_addword(uh->uh_sum, ~tmp_csum));
-    }
-
-    return (hlen * 2); /* entire header length, number of bytes */
-}
-
-static void
-bxe_set_pbd_lso_e2(struct mbuf *m,
-                   uint32_t    *parsing_data)
-{
-    *parsing_data |= ((m->m_pkthdr.tso_segsz <<
-                       ETH_TX_PARSE_BD_E2_LSO_MSS_SHIFT) &
-                      ETH_TX_PARSE_BD_E2_LSO_MSS);
-
-    /* XXX test for IPv6 with extension header... */
-}
-
-static void
-bxe_set_pbd_lso(struct mbuf                *m,
-                struct eth_tx_parse_bd_e1x *pbd)
-{
-    struct ether_vlan_header *eh = NULL;
-    struct ip *ip = NULL;
-    struct tcphdr *th = NULL;
-    int e_hlen;
-
-    /* get the Ethernet header */
-    eh = mtod(m, struct ether_vlan_header *);
-
-    /* handle VLAN encapsulation if present */
-    e_hlen = (eh->evl_encap_proto == htons(ETHERTYPE_VLAN)) ?
-                 (ETHER_HDR_LEN + ETHER_VLAN_ENCAP_LEN) : ETHER_HDR_LEN;
-
-    /* get the IP and TCP header, with LSO entire header in first mbuf */
-    /* XXX assuming IPv4 */
-    ip = (struct ip *)(m->m_data + e_hlen);
-    th = (struct tcphdr *)((caddr_t)ip + (ip->ip_hl << 2));
-
-    pbd->lso_mss = htole16(m->m_pkthdr.tso_segsz);
-    pbd->tcp_send_seq = ntohl(th->th_seq);
-    pbd->tcp_flags = ((ntohl(((uint32_t *)th)[3]) >> 16) & 0xff);
-
-#if 1
-        /* XXX IPv4 */
-        pbd->ip_id = ntohs(ip->ip_id);
-        pbd->tcp_pseudo_csum =
-            ntohs(in_pseudo(ip->ip_src.s_addr,
-                            ip->ip_dst.s_addr,
-                            htons(IPPROTO_TCP)));
-#else
-        /* XXX IPv6 */
-        pbd->tcp_pseudo_csum =
-            ntohs(in_pseudo(&ip6->ip6_src,
-                            &ip6->ip6_dst,
-                            htons(IPPROTO_TCP)));
-#endif
-
-    pbd->global_data |=
-        htole16(ETH_TX_PARSE_BD_E1X_PSEUDO_CS_WITHOUT_LEN);
-}
-
-/*
- * Encapsulte an mbuf cluster into the tx bd chain and makes the memory
- * visible to the controller.
- *
- * If an mbuf is submitted to this routine and cannot be given to the
- * controller (e.g. it has too many fragments) then the function may free
- * the mbuf and return to the caller.
- *
- * Returns:
- *   0 = Success, !0 = Failure
- *   Note the side effect that an mbuf may be freed if it causes a problem.
- */
-static int
-bxe_tx_encap(struct bxe_fastpath *fp, struct mbuf **m_head)
-{
-    bus_dma_segment_t segs[32];
-    struct mbuf *m0;
-    struct bxe_sw_tx_bd *tx_buf;
-    struct eth_tx_parse_bd_e1x *pbd_e1x = NULL;
-    struct eth_tx_parse_bd_e2 *pbd_e2 = NULL;
-    /* struct eth_tx_parse_2nd_bd *pbd2 = NULL; */
-    struct eth_tx_bd *tx_data_bd;
-    struct eth_tx_bd *tx_total_pkt_size_bd;
-    struct eth_tx_start_bd *tx_start_bd;
-    uint16_t bd_prod, pkt_prod, total_pkt_size;
-    uint8_t mac_type;
-    int defragged, error, nsegs, rc, nbds, vlan_off, ovlan;
-    struct bxe_softc *sc;
-    uint16_t tx_bd_avail;
-    struct ether_vlan_header *eh;
-    uint32_t pbd_e2_parsing_data = 0;
-    uint8_t hlen = 0;
-    int tmp_bd;
-    int i;
-
-    sc = fp->sc;
-
-    M_ASSERTPKTHDR(*m_head);
-
-    m0 = *m_head;
-    rc = defragged = nbds = ovlan = vlan_off = total_pkt_size = 0;
-    tx_start_bd = NULL;
-    tx_data_bd = NULL;
-    tx_total_pkt_size_bd = NULL;
-
-    /* get the H/W pointer for packets and BDs */
-    pkt_prod = fp->tx_pkt_prod;
-    bd_prod = fp->tx_bd_prod;
-
-    mac_type = UNICAST_ADDRESS;
-
-    /* map the mbuf into the next open DMAable memory */
-    tx_buf = &fp->tx_mbuf_chain[TX_BD(pkt_prod)];
-    error = bus_dmamap_load_mbuf_sg(fp->tx_mbuf_tag,
-                                    tx_buf->m_map, m0,
-                                    segs, &nsegs, BUS_DMA_NOWAIT);
-
-    /* mapping errors */
-    if(__predict_false(error != 0)) {
-        fp->eth_q_stats.tx_dma_mapping_failure++;
-        if (error == ENOMEM) {
-            /* resource issue, try again later */
-            rc = ENOMEM;
-        } else if (error == EFBIG) {
-            /* possibly recoverable with defragmentation */
-            fp->eth_q_stats.mbuf_defrag_attempts++;
-            m0 = m_defrag(*m_head, M_NOWAIT);
-            if (m0 == NULL) {
-                fp->eth_q_stats.mbuf_defrag_failures++;
-                rc = ENOBUFS;
-            } else {
-                /* defrag successful, try mapping again */
-                *m_head = m0;
-                error = bus_dmamap_load_mbuf_sg(fp->tx_mbuf_tag,
-                                                tx_buf->m_map, m0,
-                                                segs, &nsegs, BUS_DMA_NOWAIT);
-                if (error) {
-                    fp->eth_q_stats.tx_dma_mapping_failure++;
-                    rc = error;
-                }
-            }
-        } else {
-            /* unknown, unrecoverable mapping error */
-            BLOGE(sc, "Unknown TX mapping error rc=%d\n", error);
-            bxe_dump_mbuf(sc, m0, FALSE);
-            rc = error;
-        }
-
-        goto bxe_tx_encap_continue;
-    }
-
-    tx_bd_avail = bxe_tx_avail(sc, fp);
-
-    /* make sure there is enough room in the send queue */
-    if (__predict_false(tx_bd_avail < (nsegs + 2))) {
-        /* Recoverable, try again later. */
-        fp->eth_q_stats.tx_hw_queue_full++;
-        bus_dmamap_unload(fp->tx_mbuf_tag, tx_buf->m_map);
-        rc = ENOMEM;
-        goto bxe_tx_encap_continue;
-    }
-
-    /* capture the current H/W TX chain high watermark */
-    if (__predict_false(fp->eth_q_stats.tx_hw_max_queue_depth <
-                        (TX_BD_USABLE - tx_bd_avail))) {
-        fp->eth_q_stats.tx_hw_max_queue_depth = (TX_BD_USABLE - tx_bd_avail);
-    }
-
-    /* make sure it fits in the packet window */
-    if (__predict_false(nsegs > BXE_MAX_SEGMENTS)) {
-        /*
-         * The mbuf may be to big for the controller to handle. If the frame
-         * is a TSO frame we'll need to do an additional check.
-         */
-        if (m0->m_pkthdr.csum_flags & CSUM_TSO) {
-            if (bxe_chktso_window(sc, nsegs, segs, m0) == 0) {
-                goto bxe_tx_encap_continue; /* OK to send */
-            } else {
-                fp->eth_q_stats.tx_window_violation_tso++;
-            }
-        } else {
-            fp->eth_q_stats.tx_window_violation_std++;
-        }
-
-        /* lets try to defragment this mbuf and remap it */
-        fp->eth_q_stats.mbuf_defrag_attempts++;
-        bus_dmamap_unload(fp->tx_mbuf_tag, tx_buf->m_map);
-
-        m0 = m_defrag(*m_head, M_NOWAIT);
-        if (m0 == NULL) {
-            fp->eth_q_stats.mbuf_defrag_failures++;
-            /* Ugh, just drop the frame... :( */
-            rc = ENOBUFS;
-        } else {
-            /* defrag successful, try mapping again */
-            *m_head = m0;
-            error = bus_dmamap_load_mbuf_sg(fp->tx_mbuf_tag,
-                                            tx_buf->m_map, m0,
-                                            segs, &nsegs, BUS_DMA_NOWAIT);
-            if (error) {
-                fp->eth_q_stats.tx_dma_mapping_failure++;
-                /* No sense in trying to defrag/copy chain, drop it. :( */
-                rc = error;
-            } else {
-               /* if the chain is still too long then drop it */
-                if(m0->m_pkthdr.csum_flags & CSUM_TSO) {
-                    /*
-                     * in case TSO is enabled nsegs should be checked against
-                     * BXE_TSO_MAX_SEGMENTS
-                     */
-                    if (__predict_false(nsegs > BXE_TSO_MAX_SEGMENTS)) {
-                        bus_dmamap_unload(fp->tx_mbuf_tag, tx_buf->m_map);
-                        fp->eth_q_stats.nsegs_path1_errors++;
-                        rc = ENODEV;
-                    }
-                } else {
-                    if (__predict_false(nsegs > BXE_MAX_SEGMENTS)) {
-                        bus_dmamap_unload(fp->tx_mbuf_tag, tx_buf->m_map);
-                        fp->eth_q_stats.nsegs_path2_errors++;
-                        rc = ENODEV;
-                    }
-                }
-            }
-        }
-    }
-
-bxe_tx_encap_continue:
-
-    /* Check for errors */
-    if (rc) {
-        if (rc == ENOMEM) {
-            /* recoverable try again later  */
-        } else {
-            fp->eth_q_stats.tx_soft_errors++;
-            fp->eth_q_stats.mbuf_alloc_tx--;
-            m_freem(*m_head);
-            *m_head = NULL;
-        }
-
-        return (rc);
-    }
-
-    /* set flag according to packet type (UNICAST_ADDRESS is default) */
-    if (m0->m_flags & M_BCAST) {
-        mac_type = BROADCAST_ADDRESS;
-    } else if (m0->m_flags & M_MCAST) {
-        mac_type = MULTICAST_ADDRESS;
-    }
-
-    /* store the mbuf into the mbuf ring */
-    tx_buf->m        = m0;
-    tx_buf->first_bd = fp->tx_bd_prod;
-    tx_buf->flags    = 0;
-
-    /* prepare the first transmit (start) BD for the mbuf */
-    tx_start_bd = &fp->tx_chain[TX_BD(bd_prod)].start_bd;
-
-    BLOGD(sc, DBG_TX,
-          "sending pkt_prod=%u tx_buf=%p next_idx=%u bd=%u tx_start_bd=%p\n",
-          pkt_prod, tx_buf, fp->tx_pkt_prod, bd_prod, tx_start_bd);
-
-    tx_start_bd->addr_lo = htole32(U64_LO(segs[0].ds_addr));
-    tx_start_bd->addr_hi = htole32(U64_HI(segs[0].ds_addr));
-    tx_start_bd->nbytes  = htole16(segs[0].ds_len);
-    total_pkt_size += tx_start_bd->nbytes;
-    tx_start_bd->bd_flags.as_bitfield = ETH_TX_BD_FLAGS_START_BD;
-
-    tx_start_bd->general_data = (1 << ETH_TX_START_BD_HDR_NBDS_SHIFT);
-
-    /* all frames have at least Start BD + Parsing BD */
-    nbds = nsegs + 1;
-    tx_start_bd->nbd = htole16(nbds);
-
-    if (m0->m_flags & M_VLANTAG) {
-        tx_start_bd->vlan_or_ethertype = htole16(m0->m_pkthdr.ether_vtag);
-        tx_start_bd->bd_flags.as_bitfield |=
-            (X_ETH_OUTBAND_VLAN << ETH_TX_BD_FLAGS_VLAN_MODE_SHIFT);
-    } else {
-        /* vf tx, start bd must hold the ethertype for fw to enforce it */
-        if (IS_VF(sc)) {
-            /* map ethernet header to find type and header length */
-            eh = mtod(m0, struct ether_vlan_header *);
-            tx_start_bd->vlan_or_ethertype = eh->evl_encap_proto;
-        } else {
-            /* used by FW for packet accounting */
-            tx_start_bd->vlan_or_ethertype = htole16(fp->tx_pkt_prod);
-        }
-    }
-
-    /*
-     * add a parsing BD from the chain. The parsing BD is always added
-     * though it is only used for TSO and chksum
-     */
-    bd_prod = TX_BD_NEXT(bd_prod);
-
-    if (m0->m_pkthdr.csum_flags) {
-        if (m0->m_pkthdr.csum_flags & CSUM_IP) {
-            fp->eth_q_stats.tx_ofld_frames_csum_ip++;
-            tx_start_bd->bd_flags.as_bitfield |= ETH_TX_BD_FLAGS_IP_CSUM;
-        }
-
-        if (m0->m_pkthdr.csum_flags & CSUM_TCP_IPV6) {
-            tx_start_bd->bd_flags.as_bitfield |= (ETH_TX_BD_FLAGS_IPV6 |
-                                                  ETH_TX_BD_FLAGS_L4_CSUM);
-        } else if (m0->m_pkthdr.csum_flags & CSUM_UDP_IPV6) {
-            tx_start_bd->bd_flags.as_bitfield |= (ETH_TX_BD_FLAGS_IPV6   |
-                                                  ETH_TX_BD_FLAGS_IS_UDP |
-                                                  ETH_TX_BD_FLAGS_L4_CSUM);
-        } else if ((m0->m_pkthdr.csum_flags & CSUM_TCP) ||
-                   (m0->m_pkthdr.csum_flags & CSUM_TSO)) {
-            tx_start_bd->bd_flags.as_bitfield |= ETH_TX_BD_FLAGS_L4_CSUM;
-        } else if (m0->m_pkthdr.csum_flags & CSUM_UDP) {
-            tx_start_bd->bd_flags.as_bitfield |= (ETH_TX_BD_FLAGS_L4_CSUM |
-                                                  ETH_TX_BD_FLAGS_IS_UDP);
-        }
-    }
-
-    if (!CHIP_IS_E1x(sc)) {
-        pbd_e2 = &fp->tx_chain[TX_BD(bd_prod)].parse_bd_e2;
-        memset(pbd_e2, 0, sizeof(struct eth_tx_parse_bd_e2));
-
-        if (m0->m_pkthdr.csum_flags) {
-            hlen = bxe_set_pbd_csum_e2(fp, m0, &pbd_e2_parsing_data);
-        }
-
-        SET_FLAG(pbd_e2_parsing_data, ETH_TX_PARSE_BD_E2_ETH_ADDR_TYPE,
-                 mac_type);
-    } else {
-        uint16_t global_data = 0;
-
-        pbd_e1x = &fp->tx_chain[TX_BD(bd_prod)].parse_bd_e1x;
-        memset(pbd_e1x, 0, sizeof(struct eth_tx_parse_bd_e1x));
-
-        if (m0->m_pkthdr.csum_flags) {
-            hlen = bxe_set_pbd_csum(fp, m0, pbd_e1x);
-        }
-
-        SET_FLAG(global_data,
-                 ETH_TX_PARSE_BD_E1X_ETH_ADDR_TYPE, mac_type);
-        pbd_e1x->global_data |= htole16(global_data);
-    }
-
-    /* setup the parsing BD with TSO specific info */
-    if (m0->m_pkthdr.csum_flags & CSUM_TSO) {
-        fp->eth_q_stats.tx_ofld_frames_lso++;
-        tx_start_bd->bd_flags.as_bitfield |= ETH_TX_BD_FLAGS_SW_LSO;
-
-        if (__predict_false(tx_start_bd->nbytes > hlen)) {
-            fp->eth_q_stats.tx_ofld_frames_lso_hdr_splits++;
-
-            /* split the first BD into header/data making the fw job easy */
-            nbds++;
-            tx_start_bd->nbd = htole16(nbds);
-            tx_start_bd->nbytes = htole16(hlen);
-
-            bd_prod = TX_BD_NEXT(bd_prod);
-
-            /* new transmit BD after the tx_parse_bd */
-            tx_data_bd = &fp->tx_chain[TX_BD(bd_prod)].reg_bd;
-            tx_data_bd->addr_hi = htole32(U64_HI(segs[0].ds_addr + hlen));
-            tx_data_bd->addr_lo = htole32(U64_LO(segs[0].ds_addr + hlen));
-            tx_data_bd->nbytes  = htole16(segs[0].ds_len - hlen);
-            if (tx_total_pkt_size_bd == NULL) {
-                tx_total_pkt_size_bd = tx_data_bd;
-            }
-
-            BLOGD(sc, DBG_TX,
-                  "TSO split header size is %d (%x:%x) nbds %d\n",
-                  le16toh(tx_start_bd->nbytes),
-                  le32toh(tx_start_bd->addr_hi),
-                  le32toh(tx_start_bd->addr_lo),
-                  nbds);
-        }
-
-        if (!CHIP_IS_E1x(sc)) {
-            bxe_set_pbd_lso_e2(m0, &pbd_e2_parsing_data);
-        } else {
-            bxe_set_pbd_lso(m0, pbd_e1x);
-        }
-    }
-
-    if (pbd_e2_parsing_data) {
-        pbd_e2->parsing_data = htole32(pbd_e2_parsing_data);
-    }
-
-    /* prepare remaining BDs, start tx bd contains first seg/frag */
-    for (i = 1; i < nsegs ; i++) {
-        bd_prod = TX_BD_NEXT(bd_prod);
-        tx_data_bd = &fp->tx_chain[TX_BD(bd_prod)].reg_bd;
-        tx_data_bd->addr_lo = htole32(U64_LO(segs[i].ds_addr));
-        tx_data_bd->addr_hi = htole32(U64_HI(segs[i].ds_addr));
-        tx_data_bd->nbytes  = htole16(segs[i].ds_len);
-        if (tx_total_pkt_size_bd == NULL) {
-            tx_total_pkt_size_bd = tx_data_bd;
-        }
-        total_pkt_size += tx_data_bd->nbytes;
-    }
-
-    BLOGD(sc, DBG_TX, "last bd %p\n", tx_data_bd);
-
-    if (tx_total_pkt_size_bd != NULL) {
-        tx_total_pkt_size_bd->total_pkt_bytes = total_pkt_size;
-    }
-
-    if (__predict_false(sc->debug & DBG_TX)) {
-        tmp_bd = tx_buf->first_bd;
-        for (i = 0; i < nbds; i++)
-        {
-            if (i == 0) {
-                BLOGD(sc, DBG_TX,
-                      "TX Strt: %p bd=%d nbd=%d vlan=0x%x "
-                      "bd_flags=0x%x hdr_nbds=%d\n",
-                      tx_start_bd,
-                      tmp_bd,
-                      le16toh(tx_start_bd->nbd),
-                      le16toh(tx_start_bd->vlan_or_ethertype),
-                      tx_start_bd->bd_flags.as_bitfield,
-                      (tx_start_bd->general_data & ETH_TX_START_BD_HDR_NBDS));
-            } else if (i == 1) {
-                if (pbd_e1x) {
-                    BLOGD(sc, DBG_TX,
-                          "-> Prse: %p bd=%d global=0x%x ip_hlen_w=%u "
-                          "ip_id=%u lso_mss=%u tcp_flags=0x%x csum=0x%x "
-                          "tcp_seq=%u total_hlen_w=%u\n",
-                          pbd_e1x,
-                          tmp_bd,
-                          pbd_e1x->global_data,
-                          pbd_e1x->ip_hlen_w,
-                          pbd_e1x->ip_id,
-                          pbd_e1x->lso_mss,
-                          pbd_e1x->tcp_flags,
-                          pbd_e1x->tcp_pseudo_csum,
-                          pbd_e1x->tcp_send_seq,
-                          le16toh(pbd_e1x->total_hlen_w));
-                } else { /* if (pbd_e2) */
-                    BLOGD(sc, DBG_TX,
-                          "-> Parse: %p bd=%d dst=%02x:%02x:%02x "
-                          "src=%02x:%02x:%02x parsing_data=0x%x\n",
-                          pbd_e2,
-                          tmp_bd,
-                          pbd_e2->data.mac_addr.dst_hi,
-                          pbd_e2->data.mac_addr.dst_mid,
-                          pbd_e2->data.mac_addr.dst_lo,
-                          pbd_e2->data.mac_addr.src_hi,
-                          pbd_e2->data.mac_addr.src_mid,
-                          pbd_e2->data.mac_addr.src_lo,
-                          pbd_e2->parsing_data);
-                }
-            }
-
-            if (i != 1) { /* skip parse db as it doesn't hold data */
-                tx_data_bd = &fp->tx_chain[TX_BD(tmp_bd)].reg_bd;
-                BLOGD(sc, DBG_TX,
-                      "-> Frag: %p bd=%d nbytes=%d hi=0x%x lo: 0x%x\n",
-                      tx_data_bd,
-                      tmp_bd,
-                      le16toh(tx_data_bd->nbytes),
-                      le32toh(tx_data_bd->addr_hi),
-                      le32toh(tx_data_bd->addr_lo));
-            }
-
-            tmp_bd = TX_BD_NEXT(tmp_bd);
-        }
-    }
-
-    BLOGD(sc, DBG_TX, "doorbell: nbds=%d bd=%u\n", nbds, bd_prod);
-
-    /* update TX BD producer index value for next TX */
-    bd_prod = TX_BD_NEXT(bd_prod);
-
-    /*
-     * If the chain of tx_bd's describing this frame is adjacent to or spans
-     * an eth_tx_next_bd element then we need to increment the nbds value.
-     */
-    if (TX_BD_IDX(bd_prod) < nbds) {
-        nbds++;
-    }
-
-    /* don't allow reordering of writes for nbd and packets */
-    mb();
-
-    fp->tx_db.data.prod += nbds;
-
-    /* producer points to the next free tx_bd at this point */
-    fp->tx_pkt_prod++;
-    fp->tx_bd_prod = bd_prod;
-
-    DOORBELL(sc, fp->index, fp->tx_db.raw);
-
-    fp->eth_q_stats.tx_pkts++;
-
-    /* Prevent speculative reads from getting ahead of the status block. */
-    bus_space_barrier(sc->bar[BAR0].tag, sc->bar[BAR0].handle,
-                      0, 0, BUS_SPACE_BARRIER_READ);
-
-    /* Prevent speculative reads from getting ahead of the doorbell. */
-    bus_space_barrier(sc->bar[BAR2].tag, sc->bar[BAR2].handle,
-                      0, 0, BUS_SPACE_BARRIER_READ);
-
-    return (0);
-}
-
-static void
-bxe_tx_start_locked(struct bxe_softc *sc,
-                    if_t ifp,
-                    struct bxe_fastpath *fp)
-{
-    struct mbuf *m = NULL;
-    int tx_count = 0;
-    uint16_t tx_bd_avail;
-
-    BXE_FP_TX_LOCK_ASSERT(fp);
-
-    /* keep adding entries while there are frames to send */
-    while (!if_sendq_empty(ifp)) {
-
-        /*
-         * check for any frames to send
-         * dequeue can still be NULL even if queue is not empty
-         */
-        m = if_dequeue(ifp);
-        if (__predict_false(m == NULL)) {
-            break;
-        }
-
-        /* the mbuf now belongs to us */
-        fp->eth_q_stats.mbuf_alloc_tx++;
-
-        /*
-         * Put the frame into the transmit ring. If we don't have room,
-         * place the mbuf back at the head of the TX queue, set the
-         * OACTIVE flag, and wait for the NIC to drain the chain.
-         */
-        if (__predict_false(bxe_tx_encap(fp, &m))) {
-            fp->eth_q_stats.tx_encap_failures++;
-            if (m != NULL) {
-                /* mark the TX queue as full and return the frame */
-                if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
-		if_sendq_prepend(ifp, m);
-                fp->eth_q_stats.mbuf_alloc_tx--;
-                fp->eth_q_stats.tx_queue_xoff++;
-            }
-
-            /* stop looking for more work */
-            break;
-        }
-
-        /* the frame was enqueued successfully */
-        tx_count++;
-
-        /* send a copy of the frame to any BPF listeners. */
-        ether_bpf_mtap_if(ifp, m);
-
-        tx_bd_avail = bxe_tx_avail(sc, fp);
-
-        /* handle any completions if we're running low */
-        if (tx_bd_avail < BXE_TX_CLEANUP_THRESHOLD) {
-            /* bxe_txeof will set IFF_DRV_OACTIVE appropriately */
-            bxe_txeof(sc, fp);
-            if (if_getdrvflags(ifp) & IFF_DRV_OACTIVE) {
-                break;
-            }
-        }
-    }
-
-    /* all TX packets were dequeued and/or the tx ring is full */
-    if (tx_count > 0) {
-        /* reset the TX watchdog timeout timer */
-        fp->watchdog_timer = BXE_TX_TIMEOUT;
-    }
-}
-
-/* Legacy (non-RSS) dispatch routine */
-static void
-bxe_tx_start(if_t ifp)
-{
-    struct bxe_softc *sc;
-    struct bxe_fastpath *fp;
-
-    sc = if_getsoftc(ifp);
-
-    if (!(if_getdrvflags(ifp) & IFF_DRV_RUNNING)) {
-        BLOGW(sc, "Interface not running, ignoring transmit request\n");
-        return;
-    }
-
-    if (!sc->link_vars.link_up) {
-        BLOGW(sc, "Interface link is down, ignoring transmit request\n");
-        return;
-    }
-
-    fp = &sc->fp[0];
-
-    if (if_getdrvflags(ifp) & IFF_DRV_OACTIVE) {
-        fp->eth_q_stats.tx_queue_full_return++;
-        return;
-    }
-
-    BXE_FP_TX_LOCK(fp);
-    bxe_tx_start_locked(sc, ifp, fp);
-    BXE_FP_TX_UNLOCK(fp);
-}
-
-static int
-bxe_tx_mq_start_locked(struct bxe_softc    *sc,
-                       if_t                ifp,
-                       struct bxe_fastpath *fp,
-                       struct mbuf         *m)
-{
-    struct buf_ring *tx_br = fp->tx_br;
-    struct mbuf *next;
-    int depth, rc, tx_count;
-    uint16_t tx_bd_avail;
-
-    rc = tx_count = 0;
-
-    BXE_FP_TX_LOCK_ASSERT(fp);
-
-    if (sc->state != BXE_STATE_OPEN)  {
-        fp->eth_q_stats.bxe_tx_mq_sc_state_failures++;
-        return ENETDOWN;
-    }
-
-    if (!tx_br) {
-        BLOGE(sc, "Multiqueue TX and no buf_ring!\n");
-        return (EINVAL);
-    }
-
-    if (m != NULL) {
-        rc = drbr_enqueue(ifp, tx_br, m);
-        if (rc != 0) {
-            fp->eth_q_stats.tx_soft_errors++;
-            goto bxe_tx_mq_start_locked_exit;
-        }
-    }
-
-    if (!sc->link_vars.link_up || !(if_getdrvflags(ifp) & IFF_DRV_RUNNING)) {
-        fp->eth_q_stats.tx_request_link_down_failures++;
-        goto bxe_tx_mq_start_locked_exit;
-    }
-
-    /* fetch the depth of the driver queue */
-    depth = drbr_inuse(ifp, tx_br);
-    if (depth > fp->eth_q_stats.tx_max_drbr_queue_depth) {
-        fp->eth_q_stats.tx_max_drbr_queue_depth = depth;
-    }
-
-    /* keep adding entries while there are frames to send */
-    while ((next = drbr_peek(ifp, tx_br)) != NULL) {
-        /* handle any completions if we're running low */
-        tx_bd_avail = bxe_tx_avail(sc, fp);
-        if (tx_bd_avail < BXE_TX_CLEANUP_THRESHOLD) {
-            /* bxe_txeof will set IFF_DRV_OACTIVE appropriately */
-            bxe_txeof(sc, fp);
-            tx_bd_avail = bxe_tx_avail(sc, fp);
-            if (tx_bd_avail < (BXE_TSO_MAX_SEGMENTS + 1)) {
-                fp->eth_q_stats.bd_avail_too_less_failures++;
-                m_freem(next);
-                drbr_advance(ifp, tx_br);
-                rc = ENOBUFS;
-                break;
-            }
-        }
-
-        /* the mbuf now belongs to us */
-        fp->eth_q_stats.mbuf_alloc_tx++;
-
-        /*
-         * Put the frame into the transmit ring. If we don't have room,
-         * place the mbuf back at the head of the TX queue, set the
-         * OACTIVE flag, and wait for the NIC to drain the chain.
-         */
-        rc = bxe_tx_encap(fp, &next);
-        if (__predict_false(rc != 0)) {
-            fp->eth_q_stats.tx_encap_failures++;
-            if (next != NULL) {
-                /* mark the TX queue as full and save the frame */
-                if_setdrvflagbits(ifp, IFF_DRV_OACTIVE, 0);
-                drbr_putback(ifp, tx_br, next);
-                fp->eth_q_stats.mbuf_alloc_tx--;
-                fp->eth_q_stats.tx_frames_deferred++;
-            } else
-                drbr_advance(ifp, tx_br);
-
-            /* stop looking for more work */
-            break;
-        }
-
-        /* the transmit frame was enqueued successfully */
-        tx_count++;
-
-        /* send a copy of the frame to any BPF listeners */
-        ether_bpf_mtap_if(ifp, next);
-
-        drbr_advance(ifp, tx_br);
-    }
-
-    /* all TX packets were dequeued and/or the tx ring is full */
-    if (tx_count > 0) {
-        /* reset the TX watchdog timeout timer */
-        fp->watchdog_timer = BXE_TX_TIMEOUT;
-    }
-
-bxe_tx_mq_start_locked_exit:
-    /* If we didn't drain the drbr, enqueue a task in the future to do it. */
-    if (!drbr_empty(ifp, tx_br)) {
-        fp->eth_q_stats.tx_mq_not_empty++;
-        taskqueue_enqueue_timeout(fp->tq, &fp->tx_timeout_task, 1);
-    }
-
-    return (rc);
-}
-
-static void
-bxe_tx_mq_start_deferred(void *arg,
-                         int pending)
-{
-    struct bxe_fastpath *fp = (struct bxe_fastpath *)arg;
-    struct bxe_softc *sc = fp->sc;
-    if_t ifp = sc->ifp;
-
-    BXE_FP_TX_LOCK(fp);
-    bxe_tx_mq_start_locked(sc, ifp, fp, NULL);
-    BXE_FP_TX_UNLOCK(fp);
-}
-
-/* Multiqueue (TSS) dispatch routine. */
-static int
-bxe_tx_mq_start(if_t ifp,
-                struct mbuf  *m)
-{
-    struct bxe_softc *sc = if_getsoftc(ifp);
-    struct bxe_fastpath *fp;
-    int fp_index, rc;
-
-    fp_index = 0; /* default is the first queue */
-
-    /* check if flowid is set */
-
-    if (BXE_VALID_FLOWID(m))
-        fp_index = (m->m_pkthdr.flowid % sc->num_queues);
-
-    fp = &sc->fp[fp_index];
-
-    if (sc->state != BXE_STATE_OPEN)  {
-        fp->eth_q_stats.bxe_tx_mq_sc_state_failures++;
-        return ENETDOWN;
-    }
-
-    if (BXE_FP_TX_TRYLOCK(fp)) {
-        rc = bxe_tx_mq_start_locked(sc, ifp, fp, m);
-        BXE_FP_TX_UNLOCK(fp);
-    } else {
-        rc = drbr_enqueue(ifp, fp->tx_br, m);
-        taskqueue_enqueue(fp->tq, &fp->tx_task);
-    }
-
-    return (rc);
-}
-
-static void
-bxe_mq_flush(if_t ifp)
-{
-    struct bxe_softc *sc = if_getsoftc(ifp);
-    struct bxe_fastpath *fp;
-    struct mbuf *m;
-    int i;
-
-    for (i = 0; i < sc->num_queues; i++) {
-        fp = &sc->fp[i];
-
-        if (fp->state != BXE_FP_STATE_IRQ) {
-            BLOGD(sc, DBG_LOAD, "Not clearing fp[%02d] buf_ring (state=%d)\n",
-                  fp->index, fp->state);
-            continue;
-        }
-
-        if (fp->tx_br != NULL) {
-            BLOGD(sc, DBG_LOAD, "Clearing fp[%02d] buf_ring\n", fp->index);
-            BXE_FP_TX_LOCK(fp);
-            while ((m = buf_ring_dequeue_sc(fp->tx_br)) != NULL) {
-                m_freem(m);
-            }
-            BXE_FP_TX_UNLOCK(fp);
-        }
-    }
-
-    if_qflush(ifp);
 }
 
 static uint16_t
@@ -6049,24 +3874,10 @@ bxe_set_fp_rx_buf_size(struct bxe_softc *sc)
     uint32_t rx_buf_size;
 
     rx_buf_size = (IP_HEADER_ALIGNMENT_PADDING + ETH_OVERHEAD + sc->mtu);
+    MPASS(rx_buf_size <= iflib_get_rx_mbuf_sz(sc->ctx));
 
     for (i = 0; i < sc->num_queues; i++) {
-        if(rx_buf_size <= MCLBYTES){
-            sc->fp[i].rx_buf_size = rx_buf_size;
-            sc->fp[i].mbuf_alloc_size = MCLBYTES;
-        }else if (rx_buf_size <= MJUMPAGESIZE){
-            sc->fp[i].rx_buf_size = rx_buf_size;
-            sc->fp[i].mbuf_alloc_size = MJUMPAGESIZE;
-        }else if (rx_buf_size <= (MJUMPAGESIZE + MCLBYTES)){
-            sc->fp[i].rx_buf_size = MCLBYTES;
-            sc->fp[i].mbuf_alloc_size = MCLBYTES;
-        }else if (rx_buf_size <= (2 * MJUMPAGESIZE)){
-            sc->fp[i].rx_buf_size = MJUMPAGESIZE;
-            sc->fp[i].mbuf_alloc_size = MJUMPAGESIZE;
-        }else {
-            sc->fp[i].rx_buf_size = MCLBYTES;
-            sc->fp[i].mbuf_alloc_size = MCLBYTES;
-        }
+        sc->fp[i].rx_buf_size = rx_buf_size;
     }
 }
 
@@ -6198,430 +4009,6 @@ bxe_alloc_mem(struct bxe_softc *sc)
     }
 
     return (0);
-}
-
-static void
-bxe_free_rx_bd_chain(struct bxe_fastpath *fp)
-{
-    int i;
-
-    if (fp->rx_mbuf_tag == NULL) {
-        return;
-    }
-
-    /* free all mbufs and unload all maps */
-    for (i = 0; i < RX_BD_TOTAL; i++) {
-        if (fp->rx_mbuf_chain[i].m_map != NULL) {
-            bus_dmamap_sync(fp->rx_mbuf_tag,
-                            fp->rx_mbuf_chain[i].m_map,
-                            BUS_DMASYNC_POSTREAD);
-            bus_dmamap_unload(fp->rx_mbuf_tag,
-                              fp->rx_mbuf_chain[i].m_map);
-        }
-
-        if (fp->rx_mbuf_chain[i].m != NULL) {
-            m_freem(fp->rx_mbuf_chain[i].m);
-            fp->rx_mbuf_chain[i].m = NULL;
-            fp->eth_q_stats.mbuf_alloc_rx--;
-        }
-    }
-}
-
-static void
-bxe_free_tpa_pool(struct bxe_fastpath *fp)
-{
-    struct bxe_softc *sc;
-    int i, max_agg_queues;
-
-    sc = fp->sc;
-
-    if (fp->rx_mbuf_tag == NULL) {
-        return;
-    }
-
-    max_agg_queues = MAX_AGG_QS(sc);
-
-    /* release all mbufs and unload all DMA maps in the TPA pool */
-    for (i = 0; i < max_agg_queues; i++) {
-        if (fp->rx_tpa_info[i].bd.m_map != NULL) {
-            bus_dmamap_sync(fp->rx_mbuf_tag,
-                            fp->rx_tpa_info[i].bd.m_map,
-                            BUS_DMASYNC_POSTREAD);
-            bus_dmamap_unload(fp->rx_mbuf_tag,
-                              fp->rx_tpa_info[i].bd.m_map);
-        }
-
-        if (fp->rx_tpa_info[i].bd.m != NULL) {
-            m_freem(fp->rx_tpa_info[i].bd.m);
-            fp->rx_tpa_info[i].bd.m = NULL;
-            fp->eth_q_stats.mbuf_alloc_tpa--;
-        }
-    }
-}
-
-static void
-bxe_free_sge_chain(struct bxe_fastpath *fp)
-{
-    int i;
-
-    if (fp->rx_sge_mbuf_tag == NULL) {
-        return;
-    }
-
-    /* rree all mbufs and unload all maps */
-    for (i = 0; i < RX_SGE_TOTAL; i++) {
-        if (fp->rx_sge_mbuf_chain[i].m_map != NULL) {
-            bus_dmamap_sync(fp->rx_sge_mbuf_tag,
-                            fp->rx_sge_mbuf_chain[i].m_map,
-                            BUS_DMASYNC_POSTREAD);
-            bus_dmamap_unload(fp->rx_sge_mbuf_tag,
-                              fp->rx_sge_mbuf_chain[i].m_map);
-        }
-
-        if (fp->rx_sge_mbuf_chain[i].m != NULL) {
-            m_freem(fp->rx_sge_mbuf_chain[i].m);
-            fp->rx_sge_mbuf_chain[i].m = NULL;
-            fp->eth_q_stats.mbuf_alloc_sge--;
-        }
-    }
-}
-
-static void
-bxe_free_fp_buffers(struct bxe_softc *sc)
-{
-    struct bxe_fastpath *fp;
-    int i;
-
-    for (i = 0; i < sc->num_queues; i++) {
-        fp = &sc->fp[i];
-
-        if (fp->tx_br != NULL) {
-            /* just in case bxe_mq_flush() wasn't called */
-            if (mtx_initialized(&fp->tx_mtx)) {
-                struct mbuf *m;
-
-                BXE_FP_TX_LOCK(fp);
-                while ((m = buf_ring_dequeue_sc(fp->tx_br)) != NULL)
-                    m_freem(m);
-                BXE_FP_TX_UNLOCK(fp);
-            }
-        }
-
-        /* free all RX buffers */
-        bxe_free_rx_bd_chain(fp);
-        bxe_free_tpa_pool(fp);
-        bxe_free_sge_chain(fp);
-
-        if (fp->eth_q_stats.mbuf_alloc_rx != 0) {
-            BLOGE(sc, "failed to claim all rx mbufs (%d left)\n",
-                  fp->eth_q_stats.mbuf_alloc_rx);
-        }
-
-        if (fp->eth_q_stats.mbuf_alloc_sge != 0) {
-            BLOGE(sc, "failed to claim all sge mbufs (%d left)\n",
-                  fp->eth_q_stats.mbuf_alloc_sge);
-        }
-
-        if (fp->eth_q_stats.mbuf_alloc_tpa != 0) {
-            BLOGE(sc, "failed to claim all sge mbufs (%d left)\n",
-                  fp->eth_q_stats.mbuf_alloc_tpa);
-        }
-
-        if (fp->eth_q_stats.mbuf_alloc_tx != 0) {
-            BLOGE(sc, "failed to release tx mbufs (%d left)\n",
-                  fp->eth_q_stats.mbuf_alloc_tx);
-        }
-
-        /* XXX verify all mbufs were reclaimed */
-    }
-}
-
-static int
-bxe_alloc_rx_bd_mbuf(struct bxe_fastpath *fp,
-                     uint16_t            prev_index,
-                     uint16_t            index)
-{
-    struct bxe_sw_rx_bd *rx_buf;
-    struct eth_rx_bd *rx_bd;
-    bus_dma_segment_t segs[1];
-    bus_dmamap_t map;
-    struct mbuf *m;
-    int nsegs, rc;
-
-    rc = 0;
-
-    /* allocate the new RX BD mbuf */
-    m = m_getjcl(M_NOWAIT, MT_DATA, M_PKTHDR, fp->mbuf_alloc_size);
-    if (__predict_false(m == NULL)) {
-        fp->eth_q_stats.mbuf_rx_bd_alloc_failed++;
-        return (ENOBUFS);
-    }
-
-    fp->eth_q_stats.mbuf_alloc_rx++;
-
-    /* initialize the mbuf buffer length */
-    m->m_pkthdr.len = m->m_len = fp->rx_buf_size;
-
-    /* map the mbuf into non-paged pool */
-    rc = bus_dmamap_load_mbuf_sg(fp->rx_mbuf_tag,
-                                 fp->rx_mbuf_spare_map,
-                                 m, segs, &nsegs, BUS_DMA_NOWAIT);
-    if (__predict_false(rc != 0)) {
-        fp->eth_q_stats.mbuf_rx_bd_mapping_failed++;
-        m_freem(m);
-        fp->eth_q_stats.mbuf_alloc_rx--;
-        return (rc);
-    }
-
-    /* all mbufs must map to a single segment */
-    KASSERT((nsegs == 1), ("Too many segments, %d returned!", nsegs));
-
-    /* release any existing RX BD mbuf mappings */
-
-    if (prev_index != index) {
-        rx_buf = &fp->rx_mbuf_chain[prev_index];
-
-        if (rx_buf->m_map != NULL) {
-            bus_dmamap_sync(fp->rx_mbuf_tag, rx_buf->m_map,
-                            BUS_DMASYNC_POSTREAD);
-            bus_dmamap_unload(fp->rx_mbuf_tag, rx_buf->m_map);
-        }
-
-        /*
-         * We only get here from bxe_rxeof() when the maximum number
-         * of rx buffers is less than RX_BD_USABLE. bxe_rxeof() already
-         * holds the mbuf in the prev_index so it's OK to NULL it out
-         * here without concern of a memory leak.
-         */
-        fp->rx_mbuf_chain[prev_index].m = NULL;
-    }
-
-    rx_buf = &fp->rx_mbuf_chain[index];
-
-    if (rx_buf->m_map != NULL) {
-        bus_dmamap_sync(fp->rx_mbuf_tag, rx_buf->m_map,
-                        BUS_DMASYNC_POSTREAD);
-        bus_dmamap_unload(fp->rx_mbuf_tag, rx_buf->m_map);
-    }
-
-    /* save the mbuf and mapping info for a future packet */
-    map = (prev_index != index) ?
-              fp->rx_mbuf_chain[prev_index].m_map : rx_buf->m_map;
-    rx_buf->m_map = fp->rx_mbuf_spare_map;
-    fp->rx_mbuf_spare_map = map;
-    bus_dmamap_sync(fp->rx_mbuf_tag, rx_buf->m_map,
-                    BUS_DMASYNC_PREREAD);
-    rx_buf->m = m;
-
-    rx_bd = &fp->rx_chain[index];
-    rx_bd->addr_hi = htole32(U64_HI(segs[0].ds_addr));
-    rx_bd->addr_lo = htole32(U64_LO(segs[0].ds_addr));
-
-    return (rc);
-}
-
-static int
-bxe_alloc_rx_tpa_mbuf(struct bxe_fastpath *fp,
-                      int                 queue)
-{
-    struct bxe_sw_tpa_info *tpa_info = &fp->rx_tpa_info[queue];
-    bus_dma_segment_t segs[1];
-    bus_dmamap_t map;
-    struct mbuf *m;
-    int nsegs;
-    int rc = 0;
-
-    /* allocate the new TPA mbuf */
-    m = m_getjcl(M_NOWAIT, MT_DATA, M_PKTHDR, fp->mbuf_alloc_size);
-    if (__predict_false(m == NULL)) {
-        fp->eth_q_stats.mbuf_rx_tpa_alloc_failed++;
-        return (ENOBUFS);
-    }
-
-    fp->eth_q_stats.mbuf_alloc_tpa++;
-
-    /* initialize the mbuf buffer length */
-    m->m_pkthdr.len = m->m_len = fp->rx_buf_size;
-
-    /* map the mbuf into non-paged pool */
-    rc = bus_dmamap_load_mbuf_sg(fp->rx_mbuf_tag,
-                                 fp->rx_tpa_info_mbuf_spare_map,
-                                 m, segs, &nsegs, BUS_DMA_NOWAIT);
-    if (__predict_false(rc != 0)) {
-        fp->eth_q_stats.mbuf_rx_tpa_mapping_failed++;
-        m_free(m);
-        fp->eth_q_stats.mbuf_alloc_tpa--;
-        return (rc);
-    }
-
-    /* all mbufs must map to a single segment */
-    KASSERT((nsegs == 1), ("Too many segments, %d returned!", nsegs));
-
-    /* release any existing TPA mbuf mapping */
-    if (tpa_info->bd.m_map != NULL) {
-        bus_dmamap_sync(fp->rx_mbuf_tag, tpa_info->bd.m_map,
-                        BUS_DMASYNC_POSTREAD);
-        bus_dmamap_unload(fp->rx_mbuf_tag, tpa_info->bd.m_map);
-    }
-
-    /* save the mbuf and mapping info for the TPA mbuf */
-    map = tpa_info->bd.m_map;
-    tpa_info->bd.m_map = fp->rx_tpa_info_mbuf_spare_map;
-    fp->rx_tpa_info_mbuf_spare_map = map;
-    bus_dmamap_sync(fp->rx_mbuf_tag, tpa_info->bd.m_map,
-                    BUS_DMASYNC_PREREAD);
-    tpa_info->bd.m = m;
-    tpa_info->seg = segs[0];
-
-    return (rc);
-}
-
-/*
- * Allocate an mbuf and assign it to the receive scatter gather chain. The
- * caller must take care to save a copy of the existing mbuf in the SG mbuf
- * chain.
- */
-static int
-bxe_alloc_rx_sge_mbuf(struct bxe_fastpath *fp,
-                      uint16_t            index)
-{
-    struct bxe_sw_rx_bd *sge_buf;
-    struct eth_rx_sge *sge;
-    bus_dma_segment_t segs[1];
-    bus_dmamap_t map;
-    struct mbuf *m;
-    int nsegs;
-    int rc = 0;
-
-    /* allocate a new SGE mbuf */
-    m = m_getjcl(M_NOWAIT, MT_DATA, M_PKTHDR, SGE_PAGE_SIZE);
-    if (__predict_false(m == NULL)) {
-        fp->eth_q_stats.mbuf_rx_sge_alloc_failed++;
-        return (ENOMEM);
-    }
-
-    fp->eth_q_stats.mbuf_alloc_sge++;
-
-    /* initialize the mbuf buffer length */
-    m->m_pkthdr.len = m->m_len = SGE_PAGE_SIZE;
-
-    /* map the SGE mbuf into non-paged pool */
-    rc = bus_dmamap_load_mbuf_sg(fp->rx_sge_mbuf_tag,
-                                 fp->rx_sge_mbuf_spare_map,
-                                 m, segs, &nsegs, BUS_DMA_NOWAIT);
-    if (__predict_false(rc != 0)) {
-        fp->eth_q_stats.mbuf_rx_sge_mapping_failed++;
-        m_freem(m);
-        fp->eth_q_stats.mbuf_alloc_sge--;
-        return (rc);
-    }
-
-    /* all mbufs must map to a single segment */
-    KASSERT((nsegs == 1), ("Too many segments, %d returned!", nsegs));
-
-    sge_buf = &fp->rx_sge_mbuf_chain[index];
-
-    /* release any existing SGE mbuf mapping */
-    if (sge_buf->m_map != NULL) {
-        bus_dmamap_sync(fp->rx_sge_mbuf_tag, sge_buf->m_map,
-                        BUS_DMASYNC_POSTREAD);
-        bus_dmamap_unload(fp->rx_sge_mbuf_tag, sge_buf->m_map);
-    }
-
-    /* save the mbuf and mapping info for a future packet */
-    map = sge_buf->m_map;
-    sge_buf->m_map = fp->rx_sge_mbuf_spare_map;
-    fp->rx_sge_mbuf_spare_map = map;
-    bus_dmamap_sync(fp->rx_sge_mbuf_tag, sge_buf->m_map,
-                    BUS_DMASYNC_PREREAD);
-    sge_buf->m = m;
-
-    sge = &fp->rx_sge_chain[index];
-    sge->addr_hi = htole32(U64_HI(segs[0].ds_addr));
-    sge->addr_lo = htole32(U64_LO(segs[0].ds_addr));
-
-    return (rc);
-}
-
-static __noinline int
-bxe_alloc_fp_buffers(struct bxe_softc *sc)
-{
-    struct bxe_fastpath *fp;
-    int i, j, rc = 0;
-    int ring_prod, cqe_ring_prod;
-    int max_agg_queues;
-
-    for (i = 0; i < sc->num_queues; i++) {
-        fp = &sc->fp[i];
-
-        ring_prod = cqe_ring_prod = 0;
-        fp->rx_bd_cons = 0;
-        fp->rx_cq_cons = 0;
-
-        /* allocate buffers for the RX BDs in RX BD chain */
-        for (j = 0; j < sc->max_rx_bufs; j++) {
-            rc = bxe_alloc_rx_bd_mbuf(fp, ring_prod, ring_prod);
-            if (rc != 0) {
-                BLOGE(sc, "mbuf alloc fail for fp[%02d] rx chain (%d)\n",
-                      i, rc);
-                goto bxe_alloc_fp_buffers_error;
-            }
-
-            ring_prod     = RX_BD_NEXT(ring_prod);
-            cqe_ring_prod = RCQ_NEXT(cqe_ring_prod);
-        }
-
-        fp->rx_bd_prod = ring_prod;
-        fp->rx_cq_prod = cqe_ring_prod;
-        fp->eth_q_stats.rx_calls = fp->eth_q_stats.rx_pkts = 0;
-
-        max_agg_queues = MAX_AGG_QS(sc);
-
-        fp->tpa_enable = TRUE;
-
-        /* fill the TPA pool */
-        for (j = 0; j < max_agg_queues; j++) {
-            rc = bxe_alloc_rx_tpa_mbuf(fp, j);
-            if (rc != 0) {
-                BLOGE(sc, "mbuf alloc fail for fp[%02d] TPA queue %d\n",
-                          i, j);
-                fp->tpa_enable = FALSE;
-                goto bxe_alloc_fp_buffers_error;
-            }
-
-            fp->rx_tpa_info[j].state = BXE_TPA_STATE_STOP;
-        }
-
-        if (fp->tpa_enable) {
-            /* fill the RX SGE chain */
-            ring_prod = 0;
-            for (j = 0; j < RX_SGE_USABLE; j++) {
-                rc = bxe_alloc_rx_sge_mbuf(fp, ring_prod);
-                if (rc != 0) {
-                    BLOGE(sc, "mbuf alloc fail for fp[%02d] SGE %d\n",
-                              i, ring_prod);
-                    fp->tpa_enable = FALSE;
-                    ring_prod = 0;
-                    goto bxe_alloc_fp_buffers_error;
-                }
-
-                ring_prod = RX_SGE_NEXT(ring_prod);
-            }
-
-            fp->rx_sge_prod = ring_prod;
-        }
-    }
-
-    return (0);
-
-bxe_alloc_fp_buffers_error:
-
-    /* unwind what was already allocated */
-    bxe_free_rx_bd_chain(fp);
-    bxe_free_tpa_pool(fp);
-    bxe_free_sge_chain(fp);
-
-    return (ENOBUFS);
 }
 
 static void
@@ -7120,8 +4507,6 @@ bxe_link_attn(struct bxe_softc *sc)
     uint32_t pause_enabled = 0;
     struct host_port_stats *pstats;
     int cmng_fns;
-    struct bxe_fastpath *fp;
-    int i;
 
     /* Make sure that we are synced with the current statistics */
     bxe_stats_handle(sc, STATS_EVENT_STOP);
@@ -7156,11 +4541,6 @@ bxe_link_attn(struct bxe_softc *sc)
 
         if (sc->state == BXE_STATE_OPEN) {
             bxe_stats_handle(sc, STATS_EVENT_LINK_UP);
-	    /* Restart tx when the link comes back. */
-	    FOR_EACH_ETH_QUEUE(sc, i) {
-		fp = &sc->fp[i];
-		taskqueue_enqueue(fp->tq, &fp->tx_task);
-	    }
         }
 
     }
@@ -7761,7 +5141,7 @@ bxe_e1h_disable(struct bxe_softc *sc)
 {
     int port = SC_PORT(sc);
 
-    bxe_tx_disable(sc);
+    iflib_link_state_change(sc->ctx, LINK_STATE_DOWN, if_getbaudrate(sc->ifp));
 
     REG_WR(sc, NIG_REG_LLH0_FUNC_EN + port*8, 0);
 }
@@ -8807,616 +6187,6 @@ bxe_handle_sp_tq(void *context,
 
 }
 
-static void
-bxe_handle_fp_tq(void *context,
-                 int  pending)
-{
-    struct bxe_fastpath *fp = (struct bxe_fastpath *)context;
-    struct bxe_softc *sc = fp->sc;
-    /* uint8_t more_tx = FALSE; */
-    uint8_t more_rx = FALSE;
-
-    BLOGD(sc, DBG_INTR, "---> FP TASK QUEUE (%d) <---\n", fp->index);
-
-    /* XXX
-     * IFF_DRV_RUNNING state can't be checked here since we process
-     * slowpath events on a client queue during setup. Instead
-     * we need to add a "process/continue" flag here that the driver
-     * can use to tell the task here not to do anything.
-     */
-#if 0
-    if (!(if_getdrvflags(sc->ifp) & IFF_DRV_RUNNING)) {
-        return;
-    }
-#endif
-
-    /* update the fastpath index */
-    bxe_update_fp_sb_idx(fp);
-
-    /* XXX add loop here if ever support multiple tx CoS */
-    /* fp->txdata[cos] */
-    if (bxe_has_tx_work(fp)) {
-        BXE_FP_TX_LOCK(fp);
-        /* more_tx = */ bxe_txeof(sc, fp);
-        BXE_FP_TX_UNLOCK(fp);
-    }
-
-    if (bxe_has_rx_work(fp)) {
-        more_rx = bxe_rxeof(sc, fp);
-    }
-
-    if (more_rx /*|| more_tx*/) {
-        /* still more work to do */
-        taskqueue_enqueue(fp->tq, &fp->tq_task);
-        return;
-    }
-
-    bxe_ack_sb(sc, fp->igu_sb_id, USTORM_ID,
-               le16toh(fp->fp_hc_idx), IGU_INT_ENABLE, 1);
-}
-
-static void
-bxe_task_fp(struct bxe_fastpath *fp)
-{
-    struct bxe_softc *sc = fp->sc;
-    /* uint8_t more_tx = FALSE; */
-    uint8_t more_rx = FALSE;
-
-    BLOGD(sc, DBG_INTR, "---> FP TASK ISR (%d) <---\n", fp->index);
-
-    /* update the fastpath index */
-    bxe_update_fp_sb_idx(fp);
-
-    /* XXX add loop here if ever support multiple tx CoS */
-    /* fp->txdata[cos] */
-    if (bxe_has_tx_work(fp)) {
-        BXE_FP_TX_LOCK(fp);
-        /* more_tx = */ bxe_txeof(sc, fp);
-        BXE_FP_TX_UNLOCK(fp);
-    }
-
-    if (bxe_has_rx_work(fp)) {
-        more_rx = bxe_rxeof(sc, fp);
-    }
-
-    if (more_rx /*|| more_tx*/) {
-        /* still more work to do, bail out if this ISR and process later */
-        taskqueue_enqueue(fp->tq, &fp->tq_task);
-        return;
-    }
-
-    /*
-     * Here we write the fastpath index taken before doing any tx or rx work.
-     * It is very well possible other hw events occurred up to this point and
-     * they were actually processed accordingly above. Since we're going to
-     * write an older fastpath index, an interrupt is coming which we might
-     * not do any work in.
-     */
-    bxe_ack_sb(sc, fp->igu_sb_id, USTORM_ID,
-               le16toh(fp->fp_hc_idx), IGU_INT_ENABLE, 1);
-}
-
-/*
- * Legacy interrupt entry point.
- *
- * Verifies that the controller generated the interrupt and
- * then calls a separate routine to handle the various
- * interrupt causes: link, RX, and TX.
- */
-static void
-bxe_intr_legacy(void *xsc)
-{
-    struct bxe_softc *sc = (struct bxe_softc *)xsc;
-    struct bxe_fastpath *fp;
-    uint16_t status, mask;
-    int i;
-
-    BLOGD(sc, DBG_INTR, "---> BXE INTx <---\n");
-
-    /*
-     * 0 for ustorm, 1 for cstorm
-     * the bits returned from ack_int() are 0-15
-     * bit 0 = attention status block
-     * bit 1 = fast path status block
-     * a mask of 0x2 or more = tx/rx event
-     * a mask of 1 = slow path event
-     */
-
-    status = bxe_ack_int(sc);
-
-    /* the interrupt is not for us */
-    if (__predict_false(status == 0)) {
-        BLOGD(sc, DBG_INTR, "Not our interrupt!\n");
-        return;
-    }
-
-    BLOGD(sc, DBG_INTR, "Interrupt status 0x%04x\n", status);
-
-    FOR_EACH_ETH_QUEUE(sc, i) {
-        fp = &sc->fp[i];
-        mask = (0x2 << (fp->index + CNIC_SUPPORT(sc)));
-        if (status & mask) {
-            /* acknowledge and disable further fastpath interrupts */
-            bxe_ack_sb(sc, fp->igu_sb_id, USTORM_ID, 0, IGU_INT_DISABLE, 0);
-            bxe_task_fp(fp);
-            status &= ~mask;
-        }
-    }
-
-    if (__predict_false(status & 0x1)) {
-        /* acknowledge and disable further slowpath interrupts */
-        bxe_ack_sb(sc, sc->igu_dsb_id, USTORM_ID, 0, IGU_INT_DISABLE, 0);
-
-        /* schedule slowpath handler */
-        taskqueue_enqueue(sc->sp_tq, &sc->sp_tq_task);
-
-        status &= ~0x1;
-    }
-
-    if (__predict_false(status)) {
-        BLOGW(sc, "Unexpected fastpath status (0x%08x)!\n", status);
-    }
-}
-
-/* slowpath interrupt entry point */
-static void
-bxe_intr_sp(void *xsc)
-{
-    struct bxe_softc *sc = (struct bxe_softc *)xsc;
-
-    BLOGD(sc, (DBG_INTR | DBG_SP), "---> SP INTR <---\n");
-
-    /* acknowledge and disable further slowpath interrupts */
-    bxe_ack_sb(sc, sc->igu_dsb_id, USTORM_ID, 0, IGU_INT_DISABLE, 0);
-
-    /* schedule slowpath handler */
-    taskqueue_enqueue(sc->sp_tq, &sc->sp_tq_task);
-}
-
-/* fastpath interrupt entry point */
-static void
-bxe_intr_fp(void *xfp)
-{
-    struct bxe_fastpath *fp = (struct bxe_fastpath *)xfp;
-    struct bxe_softc *sc = fp->sc;
-
-    BLOGD(sc, DBG_INTR, "---> FP INTR %d <---\n", fp->index);
-
-    BLOGD(sc, DBG_INTR,
-          "(cpu=%d) MSI-X fp=%d fw_sb=%d igu_sb=%d\n",
-          curcpu, fp->index, fp->fw_sb_id, fp->igu_sb_id);
-
-    /* acknowledge and disable further fastpath interrupts */
-    bxe_ack_sb(sc, fp->igu_sb_id, USTORM_ID, 0, IGU_INT_DISABLE, 0);
-
-    bxe_task_fp(fp);
-}
-
-/* Release all interrupts allocated by the driver. */
-static void
-bxe_interrupt_free(struct bxe_softc *sc)
-{
-    int i;
-
-    switch (sc->interrupt_mode) {
-    case INTR_MODE_INTX:
-        BLOGD(sc, DBG_LOAD, "Releasing legacy INTx vector\n");
-        if (sc->intr[0].resource != NULL) {
-            bus_release_resource(sc->dev,
-                                 SYS_RES_IRQ,
-                                 sc->intr[0].rid,
-                                 sc->intr[0].resource);
-        }
-        break;
-    case INTR_MODE_MSI:
-        for (i = 0; i < sc->intr_count; i++) {
-            BLOGD(sc, DBG_LOAD, "Releasing MSI vector %d\n", i);
-            if (sc->intr[i].resource && sc->intr[i].rid) {
-                bus_release_resource(sc->dev,
-                                     SYS_RES_IRQ,
-                                     sc->intr[i].rid,
-                                     sc->intr[i].resource);
-            }
-        }
-        pci_release_msi(sc->dev);
-        break;
-    case INTR_MODE_MSIX:
-        for (i = 0; i < sc->intr_count; i++) {
-            BLOGD(sc, DBG_LOAD, "Releasing MSI-X vector %d\n", i);
-            if (sc->intr[i].resource && sc->intr[i].rid) {
-                bus_release_resource(sc->dev,
-                                     SYS_RES_IRQ,
-                                     sc->intr[i].rid,
-                                     sc->intr[i].resource);
-            }
-        }
-        pci_release_msi(sc->dev);
-        break;
-    default:
-        /* nothing to do as initial allocation failed */
-        break;
-    }
-}
-
-/*
- * This function determines and allocates the appropriate
- * interrupt based on system capabilites and user request.
- *
- * The user may force a particular interrupt mode, specify
- * the number of receive queues, specify the method for
- * distribuitng received frames to receive queues, or use
- * the default settings which will automatically select the
- * best supported combination.  In addition, the OS may or
- * may not support certain combinations of these settings.
- * This routine attempts to reconcile the settings requested
- * by the user with the capabilites available from the system
- * to select the optimal combination of features.
- *
- * Returns:
- *   0 = Success, !0 = Failure.
- */
-static int
-bxe_interrupt_alloc(struct bxe_softc *sc)
-{
-    int msix_count = 0;
-    int msi_count = 0;
-    int num_requested = 0;
-    int num_allocated = 0;
-    int rid, i, j;
-    int rc;
-
-    /* get the number of available MSI/MSI-X interrupts from the OS */
-    if (sc->interrupt_mode > 0) {
-        if (sc->devinfo.pcie_cap_flags & BXE_MSIX_CAPABLE_FLAG) {
-            msix_count = pci_msix_count(sc->dev);
-        }
-
-        if (sc->devinfo.pcie_cap_flags & BXE_MSI_CAPABLE_FLAG) {
-            msi_count = pci_msi_count(sc->dev);
-        }
-
-        BLOGD(sc, DBG_LOAD, "%d MSI and %d MSI-X vectors available\n",
-              msi_count, msix_count);
-    }
-
-    do { /* try allocating MSI-X interrupt resources (at least 2) */
-        if (sc->interrupt_mode != INTR_MODE_MSIX) {
-            break;
-        }
-
-        if (((sc->devinfo.pcie_cap_flags & BXE_MSIX_CAPABLE_FLAG) == 0) ||
-            (msix_count < 2)) {
-            sc->interrupt_mode = INTR_MODE_MSI; /* try MSI next */
-            break;
-        }
-
-        /* ask for the necessary number of MSI-X vectors */
-        num_requested = min((sc->num_queues + 1), msix_count);
-
-        BLOGD(sc, DBG_LOAD, "Requesting %d MSI-X vectors\n", num_requested);
-
-        num_allocated = num_requested;
-        if ((rc = pci_alloc_msix(sc->dev, &num_allocated)) != 0) {
-            BLOGE(sc, "MSI-X alloc failed! (%d)\n", rc);
-            sc->interrupt_mode = INTR_MODE_MSI; /* try MSI next */
-            break;
-        }
-
-        if (num_allocated < 2) { /* possible? */
-            BLOGE(sc, "MSI-X allocation less than 2!\n");
-            sc->interrupt_mode = INTR_MODE_MSI; /* try MSI next */
-            pci_release_msi(sc->dev);
-            break;
-        }
-
-        BLOGI(sc, "MSI-X vectors Requested %d and Allocated %d\n",
-              num_requested, num_allocated);
-
-        /* best effort so use the number of vectors allocated to us */
-        sc->intr_count = num_allocated;
-        sc->num_queues = num_allocated - 1;
-
-        rid = 1; /* initial resource identifier */
-
-        /* allocate the MSI-X vectors */
-        for (i = 0; i < num_allocated; i++) {
-            sc->intr[i].rid = (rid + i);
-
-            if ((sc->intr[i].resource =
-                 bus_alloc_resource_any(sc->dev,
-                                        SYS_RES_IRQ,
-                                        &sc->intr[i].rid,
-                                        RF_ACTIVE)) == NULL) {
-                BLOGE(sc, "Failed to map MSI-X[%d] (rid=%d)!\n",
-                      i, (rid + i));
-
-                for (j = (i - 1); j >= 0; j--) {
-                    bus_release_resource(sc->dev,
-                                         SYS_RES_IRQ,
-                                         sc->intr[j].rid,
-                                         sc->intr[j].resource);
-                }
-
-                sc->intr_count = 0;
-                sc->num_queues = 0;
-                sc->interrupt_mode = INTR_MODE_MSI; /* try MSI next */
-                pci_release_msi(sc->dev);
-                break;
-            }
-
-            BLOGD(sc, DBG_LOAD, "Mapped MSI-X[%d] (rid=%d)\n", i, (rid + i));
-        }
-    } while (0);
-
-    do { /* try allocating MSI vector resources (at least 2) */
-        if (sc->interrupt_mode != INTR_MODE_MSI) {
-            break;
-        }
-
-        if (((sc->devinfo.pcie_cap_flags & BXE_MSI_CAPABLE_FLAG) == 0) ||
-            (msi_count < 1)) {
-            sc->interrupt_mode = INTR_MODE_INTX; /* try INTx next */
-            break;
-        }
-
-        /* ask for a single MSI vector */
-        num_requested = 1;
-
-        BLOGD(sc, DBG_LOAD, "Requesting %d MSI vectors\n", num_requested);
-
-        num_allocated = num_requested;
-        if ((rc = pci_alloc_msi(sc->dev, &num_allocated)) != 0) {
-            BLOGE(sc, "MSI alloc failed (%d)!\n", rc);
-            sc->interrupt_mode = INTR_MODE_INTX; /* try INTx next */
-            break;
-        }
-
-        if (num_allocated != 1) { /* possible? */
-            BLOGE(sc, "MSI allocation is not 1!\n");
-            sc->interrupt_mode = INTR_MODE_INTX; /* try INTx next */
-            pci_release_msi(sc->dev);
-            break;
-        }
-
-        BLOGI(sc, "MSI vectors Requested %d and Allocated %d\n",
-              num_requested, num_allocated);
-
-        /* best effort so use the number of vectors allocated to us */
-        sc->intr_count = num_allocated;
-        sc->num_queues = num_allocated;
-
-        rid = 1; /* initial resource identifier */
-
-        sc->intr[0].rid = rid;
-
-        if ((sc->intr[0].resource =
-             bus_alloc_resource_any(sc->dev,
-                                    SYS_RES_IRQ,
-                                    &sc->intr[0].rid,
-                                    RF_ACTIVE)) == NULL) {
-            BLOGE(sc, "Failed to map MSI[0] (rid=%d)!\n", rid);
-            sc->intr_count = 0;
-            sc->num_queues = 0;
-            sc->interrupt_mode = INTR_MODE_INTX; /* try INTx next */
-            pci_release_msi(sc->dev);
-            break;
-        }
-
-        BLOGD(sc, DBG_LOAD, "Mapped MSI[0] (rid=%d)\n", rid);
-    } while (0);
-
-    do { /* try allocating INTx vector resources */
-        if (sc->interrupt_mode != INTR_MODE_INTX) {
-            break;
-        }
-
-        BLOGD(sc, DBG_LOAD, "Requesting legacy INTx interrupt\n");
-
-        /* only one vector for INTx */
-        sc->intr_count = 1;
-        sc->num_queues = 1;
-
-        rid = 0; /* initial resource identifier */
-
-        sc->intr[0].rid = rid;
-
-        if ((sc->intr[0].resource =
-             bus_alloc_resource_any(sc->dev,
-                                    SYS_RES_IRQ,
-                                    &sc->intr[0].rid,
-                                    (RF_ACTIVE | RF_SHAREABLE))) == NULL) {
-            BLOGE(sc, "Failed to map INTx (rid=%d)!\n", rid);
-            sc->intr_count = 0;
-            sc->num_queues = 0;
-            sc->interrupt_mode = -1; /* Failed! */
-            break;
-        }
-
-        BLOGD(sc, DBG_LOAD, "Mapped INTx (rid=%d)\n", rid);
-    } while (0);
-
-    if (sc->interrupt_mode == -1) {
-        BLOGE(sc, "Interrupt Allocation: FAILED!!!\n");
-        rc = 1;
-    } else {
-        BLOGD(sc, DBG_LOAD,
-              "Interrupt Allocation: interrupt_mode=%d, num_queues=%d\n",
-              sc->interrupt_mode, sc->num_queues);
-        rc = 0;
-    }
-
-    return (rc);
-}
-
-static void
-bxe_interrupt_detach(struct bxe_softc *sc)
-{
-    struct bxe_fastpath *fp;
-    int i;
-
-    /* release interrupt resources */
-    for (i = 0; i < sc->intr_count; i++) {
-        if (sc->intr[i].resource && sc->intr[i].tag) {
-            BLOGD(sc, DBG_LOAD, "Disabling interrupt vector %d\n", i);
-            bus_teardown_intr(sc->dev, sc->intr[i].resource, sc->intr[i].tag);
-        }
-    }
-
-    for (i = 0; i < sc->num_queues; i++) {
-        fp = &sc->fp[i];
-        if (fp->tq) {
-            taskqueue_drain(fp->tq, &fp->tq_task);
-            taskqueue_drain(fp->tq, &fp->tx_task);
-            while (taskqueue_cancel_timeout(fp->tq, &fp->tx_timeout_task,
-                NULL))
-                taskqueue_drain_timeout(fp->tq, &fp->tx_timeout_task);
-        }
-
-        for (i = 0; i < sc->num_queues; i++) {
-            fp = &sc->fp[i];
-            if (fp->tq != NULL) {
-                taskqueue_free(fp->tq);
-                fp->tq = NULL;
-            }
-        }
-    }
-
-    if (sc->sp_tq) {
-        taskqueue_drain(sc->sp_tq, &sc->sp_tq_task);
-        taskqueue_free(sc->sp_tq);
-        sc->sp_tq = NULL;
-    }
-}
-
-/*
- * Enables interrupts and attach to the ISR.
- *
- * When using multiple MSI/MSI-X vectors the first vector
- * is used for slowpath operations while all remaining
- * vectors are used for fastpath operations.  If only a
- * single MSI/MSI-X vector is used (SINGLE_ISR) then the
- * ISR must look for both slowpath and fastpath completions.
- */
-static int
-bxe_interrupt_attach(struct bxe_softc *sc)
-{
-    struct bxe_fastpath *fp;
-    int rc = 0;
-    int i;
-
-    snprintf(sc->sp_tq_name, sizeof(sc->sp_tq_name),
-             "bxe%d_sp_tq", sc->unit);
-    TASK_INIT(&sc->sp_tq_task, 0, bxe_handle_sp_tq, sc);
-    sc->sp_tq = taskqueue_create(sc->sp_tq_name, M_NOWAIT,
-                                 taskqueue_thread_enqueue,
-                                 &sc->sp_tq);
-    taskqueue_start_threads(&sc->sp_tq, 1, PWAIT, /* lower priority */
-                            "%s", sc->sp_tq_name);
-
-
-    for (i = 0; i < sc->num_queues; i++) {
-        fp = &sc->fp[i];
-        snprintf(fp->tq_name, sizeof(fp->tq_name),
-                 "bxe%d_fp%d_tq", sc->unit, i);
-        NET_TASK_INIT(&fp->tq_task, 0, bxe_handle_fp_tq, fp);
-        TASK_INIT(&fp->tx_task, 0, bxe_tx_mq_start_deferred, fp);
-        fp->tq = taskqueue_create(fp->tq_name, M_NOWAIT,
-                                  taskqueue_thread_enqueue,
-                                  &fp->tq);
-        TIMEOUT_TASK_INIT(fp->tq, &fp->tx_timeout_task, 0,
-                          bxe_tx_mq_start_deferred, fp);
-        taskqueue_start_threads(&fp->tq, 1, PI_NET, /* higher priority */
-                                "%s", fp->tq_name);
-    }
-
-    /* setup interrupt handlers */
-    if (sc->interrupt_mode == INTR_MODE_MSIX) {
-        BLOGD(sc, DBG_LOAD, "Enabling slowpath MSI-X[0] vector\n");
-
-        /*
-         * Setup the interrupt handler. Note that we pass the driver instance
-         * to the interrupt handler for the slowpath.
-         */
-        if ((rc = bus_setup_intr(sc->dev, sc->intr[0].resource,
-                                 (INTR_TYPE_NET | INTR_MPSAFE),
-                                 NULL, bxe_intr_sp, sc,
-                                 &sc->intr[0].tag)) != 0) {
-            BLOGE(sc, "Failed to allocate MSI-X[0] vector (%d)\n", rc);
-            goto bxe_interrupt_attach_exit;
-        }
-
-        bus_describe_intr(sc->dev, sc->intr[0].resource,
-                          sc->intr[0].tag, "sp");
-
-        /* bus_bind_intr(sc->dev, sc->intr[0].resource, 0); */
-
-        /* initialize the fastpath vectors (note the first was used for sp) */
-        for (i = 0; i < sc->num_queues; i++) {
-            fp = &sc->fp[i];
-            BLOGD(sc, DBG_LOAD, "Enabling MSI-X[%d] vector\n", (i + 1));
-
-            /*
-             * Setup the interrupt handler. Note that we pass the
-             * fastpath context to the interrupt handler in this
-             * case.
-             */
-            if ((rc = bus_setup_intr(sc->dev, sc->intr[i + 1].resource,
-                                     (INTR_TYPE_NET | INTR_MPSAFE),
-                                     NULL, bxe_intr_fp, fp,
-                                     &sc->intr[i + 1].tag)) != 0) {
-                BLOGE(sc, "Failed to allocate MSI-X[%d] vector (%d)\n",
-                      (i + 1), rc);
-                goto bxe_interrupt_attach_exit;
-            }
-
-            bus_describe_intr(sc->dev, sc->intr[i + 1].resource,
-                              sc->intr[i + 1].tag, "fp%02d", i);
-
-            /* bind the fastpath instance to a cpu */
-            if (sc->num_queues > 1) {
-                bus_bind_intr(sc->dev, sc->intr[i + 1].resource, i);
-            }
-
-            fp->state = BXE_FP_STATE_IRQ;
-        }
-    } else if (sc->interrupt_mode == INTR_MODE_MSI) {
-        BLOGD(sc, DBG_LOAD, "Enabling MSI[0] vector\n");
-
-        /*
-         * Setup the interrupt handler. Note that we pass the
-         * driver instance to the interrupt handler which
-         * will handle both the slowpath and fastpath.
-         */
-        if ((rc = bus_setup_intr(sc->dev, sc->intr[0].resource,
-                                 (INTR_TYPE_NET | INTR_MPSAFE),
-                                 NULL, bxe_intr_legacy, sc,
-                                 &sc->intr[0].tag)) != 0) {
-            BLOGE(sc, "Failed to allocate MSI[0] vector (%d)\n", rc);
-            goto bxe_interrupt_attach_exit;
-        }
-
-    } else { /* (sc->interrupt_mode == INTR_MODE_INTX) */
-        BLOGD(sc, DBG_LOAD, "Enabling INTx interrupts\n");
-
-        /*
-         * Setup the interrupt handler. Note that we pass the
-         * driver instance to the interrupt handler which
-         * will handle both the slowpath and fastpath.
-         */
-        if ((rc = bus_setup_intr(sc->dev, sc->intr[0].resource,
-                                 (INTR_TYPE_NET | INTR_MPSAFE),
-                                 NULL, bxe_intr_legacy, sc,
-                                 &sc->intr[0].tag)) != 0) {
-            BLOGE(sc, "Failed to allocate INTx interrupt (%d)\n", rc);
-            goto bxe_interrupt_attach_exit;
-        }
-    }
-
-bxe_interrupt_attach_exit:
-
-    return (rc);
-}
-
 static int  bxe_init_hw_common_chip(struct bxe_softc *sc);
 static int  bxe_init_hw_common(struct bxe_softc *sc);
 static int  bxe_init_hw_port(struct bxe_softc *sc);
@@ -9814,12 +6584,35 @@ static void
 bxe_init_rx_rings(struct bxe_softc *sc)
 {
     struct bxe_fastpath *fp;
-    int i;
+    bus_addr_t busaddr;
+    int i, j;
 
     for (i = 0; i < sc->num_queues; i++) {
         fp = &sc->fp[i];
 
+        /* link together the rcq chain pages */
+        for (j = 1; j <= RCQ_NUM_PAGES; j++) {
+            /* index into the rcq chain array to last entry per page */
+            struct eth_rx_cqe_next_page *rx_cqe_next =
+                (struct eth_rx_cqe_next_page *)
+                &fp->rcq_chain[RCQ_TOTAL_PER_PAGE * j - 1];
+            /* point to the next page and wrap from last page */
+            busaddr = (fp->rcq_dma.paddr +
+                       (BCM_PAGE_SIZE * (j % RCQ_NUM_PAGES)));
+            rx_cqe_next->addr_hi = htole32(U64_HI(busaddr));
+            rx_cqe_next->addr_lo = htole32(U64_LO(busaddr));
+        }
+
+        fp->rx_bd_prod = 0;
         fp->rx_bd_cons = 0;
+        fp->rx_cq_cons = 0;
+        fp->rx_sge_prod = 0;
+
+        /* one CQE for each buffer iflib can post */
+        fp->rx_cq_prod = 0;
+        for (j = 0; j < sc->scctx->isc_nrxd[1]; j++) {
+            fp->rx_cq_prod = RCQ_NEXT(fp->rx_cq_prod);
+        }
 
         /*
          * Activate the BD ring...
@@ -9851,6 +6644,21 @@ bxe_init_rx_rings(struct bxe_softc *sc)
 static void
 bxe_init_tx_ring_one(struct bxe_fastpath *fp)
 {
+    bus_addr_t busaddr;
+    int j;
+
+    /* link together the tx bd chain pages */
+    for (j = 1; j <= TX_BD_NUM_PAGES; j++) {
+        /* index into the tx bd chain array to last entry per page */
+        struct eth_tx_next_bd *tx_next_bd =
+            &fp->tx_chain[TX_BD_TOTAL_PER_PAGE * j - 1].next_bd;
+        /* point to the next page and wrap from last page */
+        busaddr = (fp->tx_dma.paddr +
+                   (BCM_PAGE_SIZE * (j % TX_BD_NUM_PAGES)));
+        tx_next_bd->addr_hi = htole32(U64_HI(busaddr));
+        tx_next_bd->addr_lo = htole32(U64_LO(busaddr));
+    }
+
     SET_FLAG(fp->tx_db.data.header.data, DOORBELL_HDR_T_DB_TYPE, 1);
     fp->tx_db.data.zero_fill1 = 0;
     fp->tx_db.data.prod = 0;
@@ -10287,7 +7095,6 @@ bxe_pf_init(struct bxe_softc *sc)
      * This flag is relevant for E1x only.
      * E2 doesn't have a TPA configuration in a function level.
      */
-    flags |= (if_getcapenable(sc->ifp) & IFCAP_LRO) ? FUNC_FLG_TPA : 0;
 
     func_init.func_flgs = flags;
     func_init.pf_id     = SC_FUNC(sc);
@@ -11351,11 +8158,6 @@ bxe_get_q_flags(struct bxe_softc    *sc,
         bxe_set_bit(ECORE_Q_FLG_OV, &flags);
     }
 
-    if (if_getcapenable(sc->ifp) & IFCAP_LRO) {
-        bxe_set_bit(ECORE_Q_FLG_TPA, &flags);
-        bxe_set_bit(ECORE_Q_FLG_TPA_IPV6, &flags);
-    }
-
     if (leading) {
         bxe_set_bit(ECORE_Q_FLG_LEADING_RSS, &flags);
         bxe_set_bit(ECORE_Q_FLG_MCAST, &flags);
@@ -11905,7 +8707,8 @@ bxe_link_report_locked(struct bxe_softc *sc)
 
     if (bxe_test_bit(BXE_LINK_REPORT_LINK_DOWN,
                      &cur_data.link_report_flags)) {
-        if_link_state_change(sc->ifp, LINK_STATE_DOWN);
+        iflib_link_state_change(sc->ctx, LINK_STATE_DOWN,
+                                if_getbaudrate(sc->ifp));
     } else {
         const char *duplex;
         const char *flow;
@@ -11947,7 +8750,8 @@ bxe_link_report_locked(struct bxe_softc *sc)
             flow = "none";
         }
 
-        if_link_state_change(sc->ifp, LINK_STATE_UP);
+        iflib_link_state_change(sc->ctx, LINK_STATE_UP,
+                                IF_Mbps(cur_data.line_speed));
         BLOGI(sc, "NIC Link is Up, %d Mbps %s duplex, Flow control: %s\n",
               cur_data.line_speed, duplex, flow);
     }
@@ -12343,7 +9147,6 @@ static void
 bxe_periodic_callout_func(void *xsc)
 {
     struct bxe_softc *sc = (struct bxe_softc *)xsc;
-    int i;
 
     if (!BXE_CORE_TRYLOCK(sc)) {
         /* just bail and try again next time */
@@ -12365,14 +9168,6 @@ bxe_periodic_callout_func(void *xsc)
         return;
         }
 
-
-    /* Check for TX timeouts on any fastpath. */
-    FOR_EACH_QUEUE(sc, i) {
-        if (bxe_watchdog(sc, &sc->fp[i]) != 0) {
-            /* Ruh-Roh, chip was reset! */
-            break;
-        }
-    }
 
     if (!CHIP_REV_IS_SLOW(sc)) {
         /*
@@ -12609,32 +9404,21 @@ bxe_parity_recover(struct bxe_softc *sc)
                      error_unrecovered =
                          sc->eth_stats.unrecoverable_error;
                      BXE_CORE_LOCK(sc);
-                     sc->recovery_state =
-                         BXE_RECOVERY_NIC_LOADING;
-                     if (bxe_nic_load(sc, LOAD_NORMAL)) {
-                         error_unrecovered++;
-                         sc->recovery_state = BXE_RECOVERY_FAILED;
-                         sc->state = BXE_STATE_ERROR;
-                         BLOGE(sc, "Recovery is NOT successful, "
-                            " state=0x%x recovery_state=0x%x error=%x\n",
-                            sc->state, sc->recovery_state, sc->error_status);
-                         sc->error_status = 0;
-                     } else {
-                         sc->recovery_state =
-                             BXE_RECOVERY_DONE;
-                         error_recovered++;
-                         BLOGI(sc, "Recovery is successful from errors %x,"
-                            " state=0x%x"
-                            " recovery_state=0x%x \n", sc->error_status,
-                            sc->state, sc->recovery_state);
-                         mb();
-                     }
+                     sc->recovery_state = BXE_RECOVERY_NIC_LOADING;
+                     error_recovered++;
+                     BLOGI(sc, "Recovery reloading after errors %x,"
+                        " state=0x%x recovery_state=0x%x\n",
+                        sc->error_status, sc->state, sc->recovery_state);
                      sc->error_status = 0;
                      BXE_CORE_UNLOCK(sc);
                      sc->eth_stats.recoverable_error =
                          error_recovered;
                      sc->eth_stats.unrecoverable_error =
                          error_unrecovered;
+
+                     /* reload through iflib so its ring state resets */
+                     iflib_request_reset_if_up(sc->ctx);
+                     iflib_admin_intr_deferred(sc->ctx);
 
                      return;
                  }
@@ -12656,7 +9440,13 @@ bxe_handle_error(struct bxe_softc * sc)
             bxe_int_disable(sc);
         }
         if (sc->link_vars.link_up) {
-            if_link_state_change(sc->ifp, LINK_STATE_DOWN);
+            iflib_link_state_change(sc->ctx, LINK_STATE_DOWN,
+                                    if_getbaudrate(sc->ifp));
+            /* so the link-up after reload is reported */
+            memset(&sc->last_reported_link, 0,
+                   sizeof(sc->last_reported_link));
+            bxe_set_bit(BXE_LINK_REPORT_LINK_DOWN,
+                        &sc->last_reported_link.link_report_flags);
         }
         sc->recovery_state = BXE_RECOVERY_INIT;
         BLOGI(sc, "bxe%d: Recovery started errors 0x%x recovery state 0x%x\n",
@@ -12717,13 +9507,6 @@ bxe_nic_load(struct bxe_softc *sc,
 
     bxe_set_fp_rx_buf_size(sc);
 
-    if (bxe_alloc_fp_buffers(sc) != 0) {
-        BLOGE(sc, "Failed to allocate fastpath memory\n");
-        sc->state = BXE_STATE_CLOSED;
-        rc = ENOMEM;
-        goto bxe_nic_load_error0;
-    }
-
     if (bxe_alloc_mem(sc) != 0) {
         sc->state = BXE_STATE_CLOSED;
         rc = ENOMEM;
@@ -12781,13 +9564,6 @@ bxe_nic_load(struct bxe_softc *sc,
     sc->fw_drv_pulse_wr_seq |= DRV_PULSE_ALWAYS_ALIVE;
     bxe_drv_pulse(sc);
     sc->flags |= BXE_NO_PULSE;
-
-    /* attach interrupts */
-    if (bxe_interrupt_attach(sc) != 0) {
-        sc->state = BXE_STATE_CLOSED;
-        rc = ENXIO;
-        goto bxe_nic_load_error2;
-    }
 
     bxe_nic_init(sc, load_code);
 
@@ -12915,9 +9691,6 @@ bxe_nic_load(struct bxe_softc *sc,
         return (ENXIO);
     }
 
-    /* Tell the stack the driver is running! */
-    if_setdrvflags(sc->ifp, IFF_DRV_RUNNING);
-
     BLOGD(sc, DBG_LOAD, "NIC successfully loaded\n");
 
     return (0);
@@ -12931,7 +9704,7 @@ bxe_nic_load_error3:
         bxe_squeeze_objects(sc);
     }
 
-    bxe_interrupt_detach(sc);
+    bxe_sp_drain(sc);
 
 bxe_nic_load_error2:
 
@@ -12952,7 +9725,6 @@ bxe_nic_load_error1:
 bxe_nic_load_error0:
 
     bxe_free_fw_stats_mem(sc);
-    bxe_free_fp_buffers(sc);
     bxe_free_mem(sc);
 
     return (rc);
@@ -12967,12 +9739,6 @@ bxe_init_locked(struct bxe_softc *sc)
     int rc;
 
     BXE_CORE_LOCK_ASSERT(sc);
-
-    /* check if the driver is already running */
-    if (if_getdrvflags(sc->ifp) & IFF_DRV_RUNNING) {
-        BLOGD(sc, DBG_LOAD, "Init called while driver is running!\n");
-        return (0);
-    }
 
     if((sc->state == BXE_STATE_ERROR) &&
         (sc->recovery_state == BXE_RECOVERY_FAILED)) {
@@ -13040,10 +9806,7 @@ bxe_init_locked(struct bxe_softc *sc)
 bxe_init_locked_done:
 
     if (rc) {
-        /* Tell the stack the driver is NOT running! */
-        BLOGE(sc, "Initialization failed, "
-                  "stack notified driver is NOT running!\n");
-	if_setdrvflagbits(sc->ifp, 0, IFF_DRV_RUNNING);
+        BLOGE(sc, "Initialization failed\n");
     }
 
     return (rc);
@@ -13054,91 +9817,6 @@ bxe_stop_locked(struct bxe_softc *sc)
 {
     BXE_CORE_LOCK_ASSERT(sc);
     return (bxe_nic_unload(sc, UNLOAD_NORMAL, TRUE));
-}
-
-/*
- * Handles controller initialization when called from an unlocked routine.
- * ifconfig calls this function.
- *
- * Returns:
- *   void
- */
-static void
-bxe_init(void *xsc)
-{
-    struct bxe_softc *sc = (struct bxe_softc *)xsc;
-
-    BXE_CORE_LOCK(sc);
-    bxe_init_locked(sc);
-    BXE_CORE_UNLOCK(sc);
-}
-
-static void
-bxe_init_ifnet(struct bxe_softc *sc)
-{
-    if_t ifp;
-    int capabilities;
-
-    /* ifconfig entrypoint for media type/status reporting */
-    ifmedia_init(&sc->ifmedia, IFM_IMASK,
-                 bxe_ifmedia_update,
-                 bxe_ifmedia_status);
-
-    /* set the default interface values */
-    ifmedia_add(&sc->ifmedia, (IFM_ETHER | IFM_FDX | sc->media), 0, NULL);
-    ifmedia_add(&sc->ifmedia, (IFM_ETHER | IFM_AUTO), 0, NULL);
-    ifmedia_set(&sc->ifmedia, (IFM_ETHER | IFM_AUTO));
-
-    sc->ifmedia.ifm_media = sc->ifmedia.ifm_cur->ifm_media; /* XXX ? */
-	BLOGI(sc, "IFMEDIA flags : %x\n", sc->ifmedia.ifm_media);
-
-    /* allocate the ifnet structure */
-    ifp = if_gethandle(IFT_ETHER);
-
-    if_setsoftc(ifp, sc);
-    if_initname(ifp, device_get_name(sc->dev), device_get_unit(sc->dev));
-    if_setflags(ifp, (IFF_BROADCAST | IFF_SIMPLEX | IFF_MULTICAST));
-    if_setioctlfn(ifp, bxe_ioctl);
-    if_setstartfn(ifp, bxe_tx_start);
-    if_setgetcounterfn(ifp, bxe_get_counter);
-    if_settransmitfn(ifp, bxe_tx_mq_start);
-    if_setqflushfn(ifp, bxe_mq_flush);
-    if_setinitfn(ifp, bxe_init);
-    if_setmtu(ifp, sc->mtu);
-    if_sethwassist(ifp, (CSUM_IP      |
-                        CSUM_TCP      |
-                        CSUM_UDP      |
-                        CSUM_TSO      |
-                        CSUM_TCP_IPV6 |
-                        CSUM_UDP_IPV6));
-
-    capabilities =
-        (IFCAP_VLAN_MTU       |
-         IFCAP_VLAN_HWTAGGING |
-         IFCAP_VLAN_HWTSO     |
-         IFCAP_VLAN_HWFILTER  |
-         IFCAP_VLAN_HWCSUM    |
-         IFCAP_HWCSUM         |
-         IFCAP_JUMBO_MTU      |
-         IFCAP_LRO            |
-         IFCAP_TSO4           |
-         IFCAP_TSO6           |
-         IFCAP_WOL_MAGIC);
-    if_setcapabilitiesbit(ifp, capabilities, 0); /* XXX */
-    if_setcapenable(ifp, if_getcapabilities(ifp));
-    if_setbaudrate(ifp, IF_Gbps(10));
-/* XXX */
-    if_setsendqlen(ifp, sc->tx_ring_size);
-    if_setsendqready(ifp);
-/* XXX */
-
-    sc->ifp = ifp;
-
-    /* attach to the Ethernet interface list */
-    ether_ifattach(ifp, sc->link_params.mac_addr);
-
-    /* Attach driver debugnet methods. */
-    DEBUGNET_SET(ifp, bxe);
 }
 
 static void
@@ -14698,7 +11376,7 @@ bxe_get_params(struct bxe_softc *sc)
 
     /* select the RX and TX ring sizes */
     sc->tx_ring_size = TX_BD_USABLE;
-    sc->rx_ring_size = RX_BD_USABLE;
+    sc->rx_ring_size = BXE_IFLIB_RX_BUFS - 1;
 
     /* XXX disable WoL */
     sc->wol = 0;
@@ -14763,15 +11441,7 @@ bxe_set_modes_bitmap(struct bxe_softc *sc)
 static int
 bxe_alloc_hsi_mem(struct bxe_softc *sc)
 {
-    struct bxe_fastpath *fp;
-    bus_addr_t busaddr;
-    int max_agg_queues;
-    int max_segments;
-    bus_size_t max_size;
-    bus_size_t max_seg_size;
-    char buf[32];
     int rc;
-    int i, j;
 
     /* XXX zero out all vars here and call bxe_alloc_hsi_mem on error */
 
@@ -14897,11 +11567,17 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
         return (1);
     }
 
-    /*************/
-    /* FASTPATHS */
-    /*************/
+    return (0);
+}
 
-    /* allocate DMA memory for each fastpath structure */
+static int
+bxe_alloc_fp_hsi_mem(struct bxe_softc *sc)
+{
+    struct bxe_fastpath *fp;
+    bus_addr_t busaddr;
+    char buf[32];
+    int i, j;
+
     for (i = 0; i < sc->num_queues; i++) {
         fp = &sc->fp[i];
         fp->sc    = sc;
@@ -14925,85 +11601,6 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
                 fp->status_block.e1x_sb =
                     (struct host_hc_status_block_e1x *)fp->sb_dma.vaddr;
             }
-        }
-
-        /******************/
-        /* FP TX BD CHAIN */
-        /******************/
-
-        snprintf(buf, sizeof(buf), "fp %d tx bd chain", i);
-        if (bxe_dma_alloc(sc, (BCM_PAGE_SIZE * TX_BD_NUM_PAGES),
-                          &fp->tx_dma, buf) != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to alloc %s\n", buf);
-            return (1);
-        } else {
-            fp->tx_chain = (union eth_tx_bd_types *)fp->tx_dma.vaddr;
-        }
-
-        /* link together the tx bd chain pages */
-        for (j = 1; j <= TX_BD_NUM_PAGES; j++) {
-            /* index into the tx bd chain array to last entry per page */
-            struct eth_tx_next_bd *tx_next_bd =
-                &fp->tx_chain[TX_BD_TOTAL_PER_PAGE * j - 1].next_bd;
-            /* point to the next page and wrap from last page */
-            busaddr = (fp->tx_dma.paddr +
-                       (BCM_PAGE_SIZE * (j % TX_BD_NUM_PAGES)));
-            tx_next_bd->addr_hi = htole32(U64_HI(busaddr));
-            tx_next_bd->addr_lo = htole32(U64_LO(busaddr));
-        }
-
-        /******************/
-        /* FP RX BD CHAIN */
-        /******************/
-
-        snprintf(buf, sizeof(buf), "fp %d rx bd chain", i);
-        if (bxe_dma_alloc(sc, (BCM_PAGE_SIZE * RX_BD_NUM_PAGES),
-                          &fp->rx_dma, buf) != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to alloc %s\n", buf);
-            return (1);
-        } else {
-            fp->rx_chain = (struct eth_rx_bd *)fp->rx_dma.vaddr;
-        }
-
-        /* link together the rx bd chain pages */
-        for (j = 1; j <= RX_BD_NUM_PAGES; j++) {
-            /* index into the rx bd chain array to last entry per page */
-            struct eth_rx_bd *rx_bd =
-                &fp->rx_chain[RX_BD_TOTAL_PER_PAGE * j - 2];
-            /* point to the next page and wrap from last page */
-            busaddr = (fp->rx_dma.paddr +
-                       (BCM_PAGE_SIZE * (j % RX_BD_NUM_PAGES)));
-            rx_bd->addr_hi = htole32(U64_HI(busaddr));
-            rx_bd->addr_lo = htole32(U64_LO(busaddr));
-        }
-
-        /*******************/
-        /* FP RX RCQ CHAIN */
-        /*******************/
-
-        snprintf(buf, sizeof(buf), "fp %d rcq chain", i);
-        if (bxe_dma_alloc(sc, (BCM_PAGE_SIZE * RCQ_NUM_PAGES),
-                          &fp->rcq_dma, buf) != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to alloc %s\n", buf);
-            return (1);
-        } else {
-            fp->rcq_chain = (union eth_rx_cqe *)fp->rcq_dma.vaddr;
-        }
-
-        /* link together the rcq chain pages */
-        for (j = 1; j <= RCQ_NUM_PAGES; j++) {
-            /* index into the rcq chain array to last entry per page */
-            struct eth_rx_cqe_next_page *rx_cqe_next =
-                (struct eth_rx_cqe_next_page *)
-                &fp->rcq_chain[RCQ_TOTAL_PER_PAGE * j - 1];
-            /* point to the next page and wrap from last page */
-            busaddr = (fp->rcq_dma.paddr +
-                       (BCM_PAGE_SIZE * (j % RCQ_NUM_PAGES)));
-            rx_cqe_next->addr_hi = htole32(U64_HI(busaddr));
-            rx_cqe_next->addr_lo = htole32(U64_LO(busaddr));
         }
 
         /*******************/
@@ -15031,196 +11628,16 @@ bxe_alloc_hsi_mem(struct bxe_softc *sc)
             rx_sge->addr_hi = htole32(U64_HI(busaddr));
             rx_sge->addr_lo = htole32(U64_LO(busaddr));
         }
-
-        /***********************/
-        /* FP TX MBUF DMA MAPS */
-        /***********************/
-
-        /* set required sizes before mapping to conserve resources */
-        if (if_getcapenable(sc->ifp) & (IFCAP_TSO4 | IFCAP_TSO6)) {
-            max_size     = BXE_TSO_MAX_SIZE;
-            max_segments = BXE_TSO_MAX_SEGMENTS;
-            max_seg_size = BXE_TSO_MAX_SEG_SIZE;
-        } else {
-            max_size     = (MCLBYTES * BXE_MAX_SEGMENTS);
-            max_segments = BXE_MAX_SEGMENTS;
-            max_seg_size = MCLBYTES;
-        }
-
-        /* create a dma tag for the tx mbufs */
-        rc = bus_dma_tag_create(sc->parent_dma_tag, /* parent tag */
-                                1,                  /* alignment */
-                                0,                  /* boundary limit */
-                                BUS_SPACE_MAXADDR,  /* restricted low */
-                                BUS_SPACE_MAXADDR,  /* restricted hi */
-                                NULL,               /* addr filter() */
-                                NULL,               /* addr filter() arg */
-                                max_size,           /* max map size */
-                                max_segments,       /* num discontinuous */
-                                max_seg_size,       /* max seg size */
-                                0,                  /* flags */
-                                NULL,               /* lock() */
-                                NULL,               /* lock() arg */
-                                &fp->tx_mbuf_tag);  /* returned dma tag */
-        if (rc != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to create dma tag for "
-                      "'fp %d tx mbufs' (%d)\n", i, rc);
-            return (1);
-        }
-
-        /* create dma maps for each of the tx mbuf clusters */
-        for (j = 0; j < TX_BD_TOTAL; j++) {
-            if (bus_dmamap_create(fp->tx_mbuf_tag,
-                                  BUS_DMA_NOWAIT,
-                                  &fp->tx_mbuf_chain[j].m_map)) {
-                /* XXX unwind and free previous fastpath allocations */
-                BLOGE(sc, "Failed to create dma map for "
-                          "'fp %d tx mbuf %d' (%d)\n", i, j, rc);
-                return (1);
-            }
-        }
-
-        /***********************/
-        /* FP RX MBUF DMA MAPS */
-        /***********************/
-
-        /* create a dma tag for the rx mbufs */
-        rc = bus_dma_tag_create(sc->parent_dma_tag, /* parent tag */
-                                1,                  /* alignment */
-                                0,                  /* boundary limit */
-                                BUS_SPACE_MAXADDR,  /* restricted low */
-                                BUS_SPACE_MAXADDR,  /* restricted hi */
-                                NULL,               /* addr filter() */
-                                NULL,               /* addr filter() arg */
-                                MJUM9BYTES,         /* max map size */
-                                1,                  /* num discontinuous */
-                                MJUM9BYTES,         /* max seg size */
-                                0,                  /* flags */
-                                NULL,               /* lock() */
-                                NULL,               /* lock() arg */
-                                &fp->rx_mbuf_tag);  /* returned dma tag */
-        if (rc != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to create dma tag for "
-                      "'fp %d rx mbufs' (%d)\n", i, rc);
-            return (1);
-        }
-
-        /* create dma maps for each of the rx mbuf clusters */
-        for (j = 0; j < RX_BD_TOTAL; j++) {
-            if (bus_dmamap_create(fp->rx_mbuf_tag,
-                                  BUS_DMA_NOWAIT,
-                                  &fp->rx_mbuf_chain[j].m_map)) {
-                /* XXX unwind and free previous fastpath allocations */
-                BLOGE(sc, "Failed to create dma map for "
-                          "'fp %d rx mbuf %d' (%d)\n", i, j, rc);
-                return (1);
-            }
-        }
-
-        /* create dma map for the spare rx mbuf cluster */
-        if (bus_dmamap_create(fp->rx_mbuf_tag,
-                              BUS_DMA_NOWAIT,
-                              &fp->rx_mbuf_spare_map)) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to create dma map for "
-                      "'fp %d spare rx mbuf' (%d)\n", i, rc);
-            return (1);
-        }
-
-        /***************************/
-        /* FP RX SGE MBUF DMA MAPS */
-        /***************************/
-
-        /* create a dma tag for the rx sge mbufs */
-        rc = bus_dma_tag_create(sc->parent_dma_tag, /* parent tag */
-                                1,                  /* alignment */
-                                0,                  /* boundary limit */
-                                BUS_SPACE_MAXADDR,  /* restricted low */
-                                BUS_SPACE_MAXADDR,  /* restricted hi */
-                                NULL,               /* addr filter() */
-                                NULL,               /* addr filter() arg */
-                                BCM_PAGE_SIZE,      /* max map size */
-                                1,                  /* num discontinuous */
-                                BCM_PAGE_SIZE,      /* max seg size */
-                                0,                  /* flags */
-                                NULL,               /* lock() */
-                                NULL,               /* lock() arg */
-                                &fp->rx_sge_mbuf_tag); /* returned dma tag */
-        if (rc != 0) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to create dma tag for "
-                      "'fp %d rx sge mbufs' (%d)\n", i, rc);
-            return (1);
-        }
-
-        /* create dma maps for the rx sge mbuf clusters */
-        for (j = 0; j < RX_SGE_TOTAL; j++) {
-            if (bus_dmamap_create(fp->rx_sge_mbuf_tag,
-                                  BUS_DMA_NOWAIT,
-                                  &fp->rx_sge_mbuf_chain[j].m_map)) {
-                /* XXX unwind and free previous fastpath allocations */
-                BLOGE(sc, "Failed to create dma map for "
-                          "'fp %d rx sge mbuf %d' (%d)\n", i, j, rc);
-                return (1);
-            }
-        }
-
-        /* create dma map for the spare rx sge mbuf cluster */
-        if (bus_dmamap_create(fp->rx_sge_mbuf_tag,
-                              BUS_DMA_NOWAIT,
-                              &fp->rx_sge_mbuf_spare_map)) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to create dma map for "
-                      "'fp %d spare rx sge mbuf' (%d)\n", i, rc);
-            return (1);
-        }
-
-        /***************************/
-        /* FP RX TPA MBUF DMA MAPS */
-        /***************************/
-
-        /* create dma maps for the rx tpa mbuf clusters */
-        max_agg_queues = MAX_AGG_QS(sc);
-
-        for (j = 0; j < max_agg_queues; j++) {
-            if (bus_dmamap_create(fp->rx_mbuf_tag,
-                                  BUS_DMA_NOWAIT,
-                                  &fp->rx_tpa_info[j].bd.m_map)) {
-                /* XXX unwind and free previous fastpath allocations */
-                BLOGE(sc, "Failed to create dma map for "
-                          "'fp %d rx tpa mbuf %d' (%d)\n", i, j, rc);
-                return (1);
-            }
-        }
-
-        /* create dma map for the spare rx tpa mbuf cluster */
-        if (bus_dmamap_create(fp->rx_mbuf_tag,
-                              BUS_DMA_NOWAIT,
-                              &fp->rx_tpa_info_mbuf_spare_map)) {
-            /* XXX unwind and free previous fastpath allocations */
-            BLOGE(sc, "Failed to create dma map for "
-                      "'fp %d spare rx tpa mbuf' (%d)\n", i, rc);
-            return (1);
-        }
-
-        bxe_init_sge_ring_bit_mask(fp);
     }
 
     return (0);
 }
 
 static void
-bxe_free_hsi_mem(struct bxe_softc *sc)
+bxe_free_fp_hsi_mem(struct bxe_softc *sc)
 {
     struct bxe_fastpath *fp;
-    int max_agg_queues;
-    int i, j;
-
-    if (sc->parent_dma_tag == NULL) {
-        return; /* assume nothing was allocated */
-    }
+    int i;
 
     for (i = 0; i < sc->num_queues; i++) {
         fp = &sc->fp[i];
@@ -15232,114 +11649,20 @@ bxe_free_hsi_mem(struct bxe_softc *sc)
         bxe_dma_free(sc, &fp->sb_dma);
         memset(&fp->status_block, 0, sizeof(fp->status_block));
 
-        /******************/
-        /* FP TX BD CHAIN */
-        /******************/
-
-        bxe_dma_free(sc, &fp->tx_dma);
-        fp->tx_chain = NULL;
-
-        /******************/
-        /* FP RX BD CHAIN */
-        /******************/
-
-        bxe_dma_free(sc, &fp->rx_dma);
-        fp->rx_chain = NULL;
-
-        /*******************/
-        /* FP RX RCQ CHAIN */
-        /*******************/
-
-        bxe_dma_free(sc, &fp->rcq_dma);
-        fp->rcq_chain = NULL;
-
         /*******************/
         /* FP RX SGE CHAIN */
         /*******************/
 
         bxe_dma_free(sc, &fp->rx_sge_dma);
         fp->rx_sge_chain = NULL;
+    }
+}
 
-        /***********************/
-        /* FP TX MBUF DMA MAPS */
-        /***********************/
-
-        if (fp->tx_mbuf_tag != NULL) {
-            for (j = 0; j < TX_BD_TOTAL; j++) {
-                bus_dmamap_unload(fp->tx_mbuf_tag,
-                                  fp->tx_mbuf_chain[j].m_map);
-                bus_dmamap_destroy(fp->tx_mbuf_tag,
-                                   fp->tx_mbuf_chain[j].m_map);
-                fp->tx_mbuf_chain[j].m_map = NULL;
-            }
-
-            bus_dma_tag_destroy(fp->tx_mbuf_tag);
-            fp->tx_mbuf_tag = NULL;
-        }
-
-        /***********************/
-        /* FP RX MBUF DMA MAPS */
-        /***********************/
-
-        if (fp->rx_mbuf_tag != NULL) {
-            for (j = 0; j < RX_BD_TOTAL; j++) {
-                bus_dmamap_unload(fp->rx_mbuf_tag,
-                                  fp->rx_mbuf_chain[j].m_map);
-                bus_dmamap_destroy(fp->rx_mbuf_tag,
-                                   fp->rx_mbuf_chain[j].m_map);
-                fp->rx_mbuf_chain[j].m_map = NULL;
-            }
-
-            bus_dmamap_unload(fp->rx_mbuf_tag, fp->rx_mbuf_spare_map);
-            bus_dmamap_destroy(fp->rx_mbuf_tag, fp->rx_mbuf_spare_map);
-            fp->rx_mbuf_spare_map = NULL;
-
-            /***************************/
-            /* FP RX TPA MBUF DMA MAPS */
-            /***************************/
-
-            max_agg_queues = MAX_AGG_QS(sc);
-
-            for (j = 0; j < max_agg_queues; j++) {
-                bus_dmamap_unload(fp->rx_mbuf_tag,
-                                  fp->rx_tpa_info[j].bd.m_map);
-                bus_dmamap_destroy(fp->rx_mbuf_tag,
-                                   fp->rx_tpa_info[j].bd.m_map);
-                fp->rx_tpa_info[j].bd.m_map = NULL;
-            }
-
-            bus_dmamap_unload(fp->rx_mbuf_tag,
-                              fp->rx_tpa_info_mbuf_spare_map);
-            bus_dmamap_destroy(fp->rx_mbuf_tag,
-                               fp->rx_tpa_info_mbuf_spare_map);
-            fp->rx_tpa_info_mbuf_spare_map = NULL;
-
-            bus_dma_tag_destroy(fp->rx_mbuf_tag);
-            fp->rx_mbuf_tag = NULL;
-        }
-
-        /***************************/
-        /* FP RX SGE MBUF DMA MAPS */
-        /***************************/
-
-        if (fp->rx_sge_mbuf_tag != NULL) {
-            for (j = 0; j < RX_SGE_TOTAL; j++) {
-                bus_dmamap_unload(fp->rx_sge_mbuf_tag,
-                                  fp->rx_sge_mbuf_chain[j].m_map);
-                bus_dmamap_destroy(fp->rx_sge_mbuf_tag,
-                                   fp->rx_sge_mbuf_chain[j].m_map);
-                fp->rx_sge_mbuf_chain[j].m_map = NULL;
-            }
-
-            bus_dmamap_unload(fp->rx_sge_mbuf_tag,
-                              fp->rx_sge_mbuf_spare_map);
-            bus_dmamap_destroy(fp->rx_sge_mbuf_tag,
-                               fp->rx_sge_mbuf_spare_map);
-            fp->rx_sge_mbuf_spare_map = NULL;
-
-            bus_dma_tag_destroy(fp->rx_sge_mbuf_tag);
-            fp->rx_sge_mbuf_tag = NULL;
-        }
+static void
+bxe_free_hsi_mem(struct bxe_softc *sc)
+{
+    if (sc->parent_dma_tag == NULL) {
+        return; /* assume nothing was allocated */
     }
 
     /***************************/
@@ -16273,42 +12596,6 @@ bxe_add_sysctls(struct bxe_softc *sc)
     }
 }
 
-static int
-bxe_alloc_buf_rings(struct bxe_softc *sc)
-{
-    int i;
-    struct bxe_fastpath *fp;
-
-    for (i = 0; i < sc->num_queues; i++) {
-
-        fp = &sc->fp[i];
-
-        fp->tx_br = buf_ring_alloc(BXE_BR_SIZE, M_DEVBUF,
-                                   M_NOWAIT, &fp->tx_mtx);
-        if (fp->tx_br == NULL)
-            return (-1);
-    }
-
-    return (0);
-}
-
-static void
-bxe_free_buf_rings(struct bxe_softc *sc)
-{
-    int i;
-    struct bxe_fastpath *fp;
-
-    for (i = 0; i < sc->num_queues; i++) {
-
-        fp = &sc->fp[i];
-
-        if (fp->tx_br) {
-            buf_ring_free(fp->tx_br, M_DEVBUF);
-            fp->tx_br = NULL;
-        }
-    }
-}
-
 static void
 bxe_init_fp_mutexs(struct bxe_softc *sc)
 {
@@ -16349,313 +12636,6 @@ bxe_destroy_fp_mutexs(struct bxe_softc *sc)
     }
 }
 
-
-enum bxe_attach_stage {
-    BXE_STAGE_NONE = 0,
-    BXE_STAGE_BUSMASTER,
-    BXE_STAGE_BARS,
-    BXE_STAGE_MUTEXES,
-    BXE_STAGE_CHIP_TQ,
-    BXE_STAGE_IFNET,
-    BXE_STAGE_CDEV,
-    BXE_STAGE_INTR,
-    BXE_STAGE_FP_MUTEXES,
-    BXE_STAGE_BUF_RINGS,
-    BXE_STAGE_ILT,
-    BXE_STAGE_HSI
-};
-
-static void
-bxe_teardown(struct bxe_softc *sc, enum bxe_attach_stage stage)
-{
-    device_t dev = sc->dev;
-
-    if (stage >= BXE_STAGE_CDEV) {
-        bxe_del_cdev(sc);
-    }
-
-    if (stage >= BXE_STAGE_CHIP_TQ) {
-        bxe_periodic_stop(sc);
-
-        atomic_store_rel_long(&sc->chip_tq_flags, CHIP_TQ_NONE);
-        if (sc->chip_tq != NULL) {
-            taskqueue_drain(sc->chip_tq, &sc->chip_tq_task);
-            taskqueue_free(sc->chip_tq);
-            sc->chip_tq = NULL;
-        }
-        taskqueue_drain_timeout(taskqueue_thread, &sc->sp_err_timeout_task);
-    }
-
-    if (sc->state != BXE_STATE_CLOSED) {
-        BXE_CORE_LOCK(sc);
-        bxe_nic_unload(sc, UNLOAD_CLOSE, TRUE);
-        sc->state = BXE_STATE_DISABLED;
-        BXE_CORE_UNLOCK(sc);
-    }
-
-    if (stage >= BXE_STAGE_IFNET) {
-        if (sc->ifp != NULL) {
-            ether_ifdetach(sc->ifp);
-        }
-        ifmedia_removeall(&sc->ifmedia);
-    }
-
-    if (stage >= BXE_STAGE_HSI) {
-        bxe_free_hsi_mem(sc);
-    }
-    if (stage >= BXE_STAGE_ILT) {
-        bxe_free_ilt_mem(sc);
-    }
-    if (stage >= BXE_STAGE_BUF_RINGS) {
-        bxe_free_buf_rings(sc);
-    }
-    if (stage >= BXE_STAGE_INTR) {
-        bxe_interrupt_free(sc);
-    }
-    if (stage >= BXE_STAGE_FP_MUTEXES) {
-        bxe_destroy_fp_mutexs(sc);
-    }
-    if (stage >= BXE_STAGE_MUTEXES) {
-        bxe_release_mutexes(sc);
-    }
-    if (stage >= BXE_STAGE_BARS) {
-        bxe_deallocate_bars(sc);
-    }
-    if (stage >= BXE_STAGE_IFNET) {
-        if (sc->ifp != NULL) {
-            if_free(sc->ifp);
-            sc->ifp = NULL;
-        }
-    }
-    if (stage >= BXE_STAGE_BUSMASTER) {
-        pci_disable_busmaster(dev);
-    }
-}
-
-/*
- * Device attach function.
- *
- * Allocates device resources, performs secondary chip identification, and
- * initializes driver instance variables. This function is called from driver
- * load after a successful probe.
- *
- * Returns:
- *   0 = Success, >0 = Failure
- */
-static int
-bxe_attach(device_t dev)
-{
-    struct bxe_softc *sc;
-    enum bxe_attach_stage stage = BXE_STAGE_NONE;
-
-    sc = device_get_softc(dev);
-
-    BLOGD(sc, DBG_LOAD, "Starting attach...\n");
-
-    sc->state = BXE_STATE_CLOSED;
-
-    sc->dev  = dev;
-    sc->unit = device_get_unit(dev);
-
-    BLOGD(sc, DBG_LOAD, "softc = %p\n", sc);
-
-    sc->pcie_bus    = pci_get_bus(dev);
-    sc->pcie_device = pci_get_slot(dev);
-    sc->pcie_func   = pci_get_function(dev);
-
-    /* enable bus master capability */
-    pci_enable_busmaster(dev);
-    stage = BXE_STAGE_BUSMASTER;
-
-    /* get the BARs */
-    if (bxe_allocate_bars(sc) != 0) {
-        goto bxe_attach_fail;
-    }
-    stage = BXE_STAGE_BARS;
-
-    /* initialize the mutexes */
-    bxe_init_mutexes(sc);
-    stage = BXE_STAGE_MUTEXES;
-
-    /* prepare the periodic callout */
-    callout_init(&sc->periodic_callout, 1);
-
-    /* prepare the chip taskqueue */
-    sc->chip_tq_flags = CHIP_TQ_NONE;
-    snprintf(sc->chip_tq_name, sizeof(sc->chip_tq_name),
-             "bxe%d_chip_tq", sc->unit);
-    TASK_INIT(&sc->chip_tq_task, 0, bxe_handle_chip_tq, sc);
-    sc->chip_tq = taskqueue_create(sc->chip_tq_name, M_NOWAIT,
-                                   taskqueue_thread_enqueue,
-                                   &sc->chip_tq);
-    if (sc->chip_tq == NULL) {
-        BLOGE(sc, "failed to create chip taskqueue\n");
-        goto bxe_attach_fail;
-    }
-    taskqueue_start_threads(&sc->chip_tq, 1, PWAIT, /* lower priority */
-                            "%s", sc->chip_tq_name);
-
-    TIMEOUT_TASK_INIT(taskqueue_thread,
-        &sc->sp_err_timeout_task, 0, bxe_sp_err_timeout_task,  sc);
-    stage = BXE_STAGE_CHIP_TQ;
-
-    /* get device info and set params */
-    if (bxe_get_device_info(sc) != 0) {
-        BLOGE(sc, "getting device info\n");
-        goto bxe_attach_fail;
-    }
-
-    /* get final misc params */
-    bxe_get_params(sc);
-
-    /* set the default MTU (changed via ifconfig) */
-    sc->mtu = ETHERMTU;
-
-    bxe_set_modes_bitmap(sc);
-
-    /* XXX
-     * If in AFEX mode and the function is configured for FCoE
-     * then bail... no L2 allowed.
-     */
-
-    /* get phy settings from shmem and 'and' against admin settings */
-    bxe_get_phy_info(sc);
-
-    /* initialize the FreeBSD ifnet interface */
-    bxe_init_ifnet(sc);
-    stage = BXE_STAGE_IFNET;
-
-    stage = BXE_STAGE_CDEV;
-    if (bxe_add_cdev(sc) != 0) {
-        goto bxe_attach_fail;
-    }
-
-    /* allocate device interrupts */
-    stage = BXE_STAGE_INTR;
-    if (bxe_interrupt_alloc(sc) != 0) {
-        goto bxe_attach_fail;
-    }
-
-    bxe_init_fp_mutexs(sc);
-    stage = BXE_STAGE_FP_MUTEXES;
-
-    stage = BXE_STAGE_BUF_RINGS;
-    if (bxe_alloc_buf_rings(sc) != 0) {
-        goto bxe_attach_fail;
-    }
-
-    /* allocate ilt */
-    stage = BXE_STAGE_ILT;
-    if (bxe_alloc_ilt_mem(sc) != 0) {
-        goto bxe_attach_fail;
-    }
-
-    /* allocate the host hardware/software hsi structures */
-    stage = BXE_STAGE_HSI;
-    if (bxe_alloc_hsi_mem(sc) != 0) {
-        goto bxe_attach_fail;
-    }
-
-    /* need to reset chip if UNDI was active */
-    if (IS_PF(sc) && !BXE_NOMCP(sc)) {
-        /* init fw_seq */
-        sc->fw_seq =
-            (SHMEM_RD(sc, func_mb[SC_FW_MB_IDX(sc)].drv_mb_header) &
-             DRV_MSG_SEQ_NUMBER_MASK);
-        BLOGD(sc, DBG_LOAD, "prev unload fw_seq 0x%04x\n", sc->fw_seq);
-        bxe_prev_unload(sc);
-    }
-
-#if 1
-    /* XXX */
-    bxe_dcbx_set_state(sc, FALSE, BXE_DCBX_ENABLED_OFF);
-#else
-    if (SHMEM2_HAS(sc, dcbx_lldp_params_offset) &&
-        SHMEM2_HAS(sc, dcbx_lldp_dcbx_stat_offset) &&
-        SHMEM2_RD(sc, dcbx_lldp_params_offset) &&
-        SHMEM2_RD(sc, dcbx_lldp_dcbx_stat_offset)) {
-        bxe_dcbx_set_state(sc, TRUE, BXE_DCBX_ENABLED_ON_NEG_ON);
-        bxe_dcbx_init_params(sc);
-    } else {
-        bxe_dcbx_set_state(sc, FALSE, BXE_DCBX_ENABLED_OFF);
-    }
-#endif
-
-    /* calculate qm_cid_count */
-    sc->qm_cid_count = bxe_set_qm_cid_count(sc);
-    BLOGD(sc, DBG_LOAD, "qm_cid_count=%d\n", sc->qm_cid_count);
-
-    sc->max_cos = 1;
-    bxe_init_multi_cos(sc);
-
-    bxe_add_sysctls(sc);
-
-    return (0);
-
-bxe_attach_fail:
-
-    bxe_teardown(sc, stage);
-
-    return (ENXIO);
-}
-
-/*
- * Device detach function.
- *
- * Stops the controller, resets the controller, and releases resources.
- *
- * Returns:
- *   0 = Success, >0 = Failure
- */
-static int
-bxe_detach(device_t dev)
-{
-    struct bxe_softc *sc;
-    if_t ifp;
-
-    sc = device_get_softc(dev);
-
-    BLOGD(sc, DBG_LOAD, "Starting detach...\n");
-
-    ifp = sc->ifp;
-    if (ifp != NULL && if_vlantrunkinuse(ifp)) {
-        BLOGE(sc, "Cannot detach while VLANs are in use.\n");
-        return(EBUSY);
-    }
-
-    bxe_teardown(sc, BXE_STAGE_HSI);
-
-    return (0);
-}
-
-/*
- * Device shutdown function.
- *
- * Stops and resets the controller.
- *
- * Returns:
- *   Nothing
- */
-static int
-bxe_shutdown(device_t dev)
-{
-    struct bxe_softc *sc;
-
-    sc = device_get_softc(dev);
-
-    BLOGD(sc, DBG_LOAD, "Starting shutdown...\n");
-
-    /* stop the periodic callout */
-    bxe_periodic_stop(sc);
-
-    if (sc->state != BXE_STATE_CLOSED) {
-    	BXE_CORE_LOCK(sc);
-    	bxe_nic_unload(sc, UNLOAD_NORMAL, FALSE);
-    	BXE_CORE_UNLOCK(sc);
-    }
-
-    return (0);
-}
 
 void
 bxe_igu_ack_sb(struct bxe_softc *sc,
@@ -19584,56 +15564,611 @@ bxe_eioctl(struct cdev *dev, u_long cmd, caddr_t data, int fflag,
     return (rval);
 }
 
-#ifdef DEBUGNET
-static void
-bxe_debugnet_init(if_t ifp, int *nrxr, int *ncl, int *clsize)
-{
-	struct bxe_softc *sc;
+enum bxe_attach_stage {
+    BXE_STAGE_NONE = 0,
+    BXE_STAGE_BARS,
+    BXE_STAGE_MUTEXES,
+    BXE_STAGE_TASKS,
+    BXE_STAGE_SP_TQ,
+    BXE_STAGE_ILT,
+    BXE_STAGE_HSI,
+    BXE_STAGE_CDEV
+};
 
-	sc = if_getsoftc(ifp);
-	BXE_CORE_LOCK(sc);
-	*nrxr = sc->num_queues;
-	*ncl = DEBUGNET_MAX_IN_FLIGHT;
-	*clsize = sc->fp[0].mbuf_alloc_size;
-	BXE_CORE_UNLOCK(sc);
+static void
+bxe_teardown(struct bxe_softc *sc, enum bxe_attach_stage stage)
+{
+    if (stage >= BXE_STAGE_CDEV) {
+        bxe_del_cdev(sc);
+    }
+
+    if (stage >= BXE_STAGE_TASKS) {
+        bxe_periodic_stop(sc);
+        taskqueue_drain_timeout(taskqueue_thread, &sc->sp_err_timeout_task);
+    }
+
+    if (sc->state != BXE_STATE_CLOSED) {
+        BXE_CORE_LOCK(sc);
+        bxe_nic_unload(sc, UNLOAD_CLOSE, TRUE);
+        sc->state = BXE_STATE_DISABLED;
+        BXE_CORE_UNLOCK(sc);
+    }
+
+    if (stage >= BXE_STAGE_SP_TQ) {
+        if (sc->sp_tq != NULL) {
+            taskqueue_drain(sc->sp_tq, &sc->sp_tq_task);
+            taskqueue_free(sc->sp_tq);
+            sc->sp_tq = NULL;
+        }
+    }
+
+    if (stage >= BXE_STAGE_HSI) {
+        bxe_free_fp_hsi_mem(sc);
+        bxe_free_hsi_mem(sc);
+    }
+    if (stage >= BXE_STAGE_ILT) {
+        bxe_free_ilt_mem(sc);
+    }
+    if (stage >= BXE_STAGE_MUTEXES) {
+        bxe_release_mutexes(sc);
+    }
+    if (stage >= BXE_STAGE_BARS) {
+        bxe_deallocate_bars(sc);
+    }
 }
 
 static void
-bxe_debugnet_event(if_t ifp __unused, enum debugnet_ev event __unused)
+bxe_sp_drain(struct bxe_softc *sc)
 {
+    if (sc->sp_tq != NULL) {
+        taskqueue_drain(sc->sp_tq, &sc->sp_tq_task);
+    }
+}
+
+/* slowpath interrupt filter */
+static int
+bxe_intr_sp_filter(void *xsc)
+{
+    struct bxe_softc *sc = (struct bxe_softc *)xsc;
+
+    /* acknowledge and disable further slowpath interrupts */
+    bxe_ack_sb(sc, sc->igu_dsb_id, USTORM_ID, 0, IGU_INT_DISABLE, 0);
+
+    /* schedule slowpath handler */
+    taskqueue_enqueue(sc->sp_tq, &sc->sp_tq_task);
+
+    return (FILTER_HANDLED);
+}
+
+/* fastpath interrupt filter */
+static int
+bxe_intr_fp_filter(void *xfp)
+{
+    struct bxe_fastpath *fp = (struct bxe_fastpath *)xfp;
+
+    /* acknowledge and disable further fastpath interrupts */
+    bxe_ack_sb(fp->sc, fp->igu_sb_id, USTORM_ID, 0, IGU_INT_DISABLE, 0);
+
+    /* the index acked when iflib re-enables the interrupt */
+    bxe_update_fp_sb_idx(fp);
+
+    return (FILTER_SCHEDULE_THREAD);
+}
+
+static void *
+bxe_register(device_t dev)
+{
+    return (&bxe_sctx_init);
 }
 
 static int
-bxe_debugnet_transmit(if_t ifp, struct mbuf *m)
+bxe_if_attach_pre(if_ctx_t ctx)
 {
-	struct bxe_softc *sc;
-	int error;
+    struct bxe_softc *sc;
+    if_softc_ctx_t scctx;
+    device_t dev;
+    enum bxe_attach_stage stage = BXE_STAGE_NONE;
+    int capabilities;
 
-	sc = if_getsoftc(ifp);
-	if ((if_getdrvflags(ifp) & (IFF_DRV_RUNNING | IFF_DRV_OACTIVE)) !=
-	    IFF_DRV_RUNNING || !sc->link_vars.link_up)
-		return (ENOENT);
+    sc = iflib_get_softc(ctx);
+    scctx = iflib_get_softc_ctx(ctx);
+    dev = iflib_get_dev(ctx);
 
-	error = bxe_tx_encap(&sc->fp[0], &m);
-	if (error != 0 && m != NULL)
-		m_freem(m);
-	return (error);
+    BLOGD(sc, DBG_LOAD, "Starting attach...\n");
+
+    sc->ctx   = ctx;
+    sc->scctx = scctx;
+    sc->ifp   = iflib_get_ifp(ctx);
+
+    sc->state = BXE_STATE_CLOSED;
+
+    sc->dev  = dev;
+    sc->unit = device_get_unit(dev);
+
+    BLOGD(sc, DBG_LOAD, "softc = %p\n", sc);
+
+    sc->pcie_bus    = pci_get_bus(dev);
+    sc->pcie_device = pci_get_slot(dev);
+    sc->pcie_func   = pci_get_function(dev);
+
+    /* get the BARs */
+    if (bxe_allocate_bars(sc) != 0) {
+        goto bxe_attach_fail;
+    }
+    stage = BXE_STAGE_BARS;
+
+    /* initialize the mutexes */
+    bxe_init_mutexes(sc);
+    stage = BXE_STAGE_MUTEXES;
+
+    /* prepare the periodic callout */
+    callout_init(&sc->periodic_callout, 1);
+
+    TIMEOUT_TASK_INIT(taskqueue_thread,
+        &sc->sp_err_timeout_task, 0, bxe_sp_err_timeout_task,  sc);
+    stage = BXE_STAGE_TASKS;
+
+    /* slowpath taskqueue, fed by the admin interrupt filter */
+    snprintf(sc->sp_tq_name, sizeof(sc->sp_tq_name),
+             "bxe%d_sp_tq", sc->unit);
+    TASK_INIT(&sc->sp_tq_task, 0, bxe_handle_sp_tq, sc);
+    sc->sp_tq = taskqueue_create_fast(sc->sp_tq_name, M_NOWAIT,
+                                      taskqueue_thread_enqueue,
+                                      &sc->sp_tq);
+    if (sc->sp_tq == NULL) {
+        BLOGE(sc, "failed to create slowpath taskqueue\n");
+        goto bxe_attach_fail;
+    }
+    taskqueue_start_threads(&sc->sp_tq, 1, PWAIT, /* lower priority */
+                            "%s", sc->sp_tq_name);
+    stage = BXE_STAGE_SP_TQ;
+
+    /* get device info and set params */
+    if (bxe_get_device_info(sc) != 0) {
+        BLOGE(sc, "getting device info\n");
+        goto bxe_attach_fail;
+    }
+
+    /* get final misc params */
+    bxe_get_params(sc);
+
+    /* set the default MTU (changed via ifconfig) */
+    sc->mtu = ETHERMTU;
+
+    bxe_set_modes_bitmap(sc);
+
+    /* XXX
+     * If in AFEX mode and the function is configured for FCoE
+     * then bail... no L2 allowed.
+     */
+
+    /* get phy settings from shmem and 'and' against admin settings */
+    bxe_get_phy_info(sc);
+
+    /* set the default interface values */
+    ifmedia_add(iflib_get_media(ctx), (IFM_ETHER | IFM_FDX | sc->media),
+                0, NULL);
+    ifmedia_add(iflib_get_media(ctx), (IFM_ETHER | IFM_AUTO), 0, NULL);
+    ifmedia_set(iflib_get_media(ctx), (IFM_ETHER | IFM_AUTO));
+
+    /* allocate ilt */
+    stage = BXE_STAGE_ILT;
+    if (bxe_alloc_ilt_mem(sc) != 0) {
+        goto bxe_attach_fail;
+    }
+
+    /* allocate the host hardware/software hsi structures */
+    stage = BXE_STAGE_HSI;
+    if (bxe_alloc_hsi_mem(sc) != 0) {
+        goto bxe_attach_fail;
+    }
+
+    /* need to reset chip if UNDI was active */
+    if (IS_PF(sc) && !BXE_NOMCP(sc)) {
+        /* init fw_seq */
+        sc->fw_seq =
+            (SHMEM_RD(sc, func_mb[SC_FW_MB_IDX(sc)].drv_mb_header) &
+             DRV_MSG_SEQ_NUMBER_MASK);
+        BLOGD(sc, DBG_LOAD, "prev unload fw_seq 0x%04x\n", sc->fw_seq);
+        bxe_prev_unload(sc);
+    }
+
+#if 1
+    /* XXX */
+    bxe_dcbx_set_state(sc, FALSE, BXE_DCBX_ENABLED_OFF);
+#else
+    if (SHMEM2_HAS(sc, dcbx_lldp_params_offset) &&
+        SHMEM2_HAS(sc, dcbx_lldp_dcbx_stat_offset) &&
+        SHMEM2_RD(sc, dcbx_lldp_params_offset) &&
+        SHMEM2_RD(sc, dcbx_lldp_dcbx_stat_offset)) {
+        bxe_dcbx_set_state(sc, TRUE, BXE_DCBX_ENABLED_ON_NEG_ON);
+        bxe_dcbx_init_params(sc);
+    } else {
+        bxe_dcbx_set_state(sc, FALSE, BXE_DCBX_ENABLED_OFF);
+    }
+#endif
+
+    /* calculate qm_cid_count */
+    sc->qm_cid_count = bxe_set_qm_cid_count(sc);
+    BLOGD(sc, DBG_LOAD, "qm_cid_count=%d\n", sc->qm_cid_count);
+
+    sc->max_cos = 1;
+    bxe_init_multi_cos(sc);
+
+    stage = BXE_STAGE_CDEV;
+    if (bxe_add_cdev(sc) != 0) {
+        goto bxe_attach_fail;
+    }
+
+    scctx->isc_ntxqsets_max = scctx->isc_nrxqsets_max =
+        min(sc->num_queues, BXE_MAX_RSS_COUNT(sc));
+    scctx->isc_txqsizes[0] = TX_BD_TOTAL * sizeof(union eth_tx_bd_types);
+    scctx->isc_rxqsizes[0] = RCQ_TOTAL * sizeof(union eth_rx_cqe);
+    scctx->isc_rxqsizes[1] = RX_BD_TOTAL * sizeof(struct eth_rx_bd);
+    scctx->isc_msix_bar = -1; /* BARs are mapped above */
+    scctx->isc_tx_nsegments = BXE_MAX_SEGMENTS;
+    scctx->isc_tx_tso_segments_max = BXE_TSO_MAX_SEGMENTS;
+    /* a defragmented TSO frame must fit BXE_TSO_MAX_SEGMENTS clusters */
+    scctx->isc_tx_tso_size_max = BXE_TSO_MAX_SEGMENTS * MCLBYTES -
+        (ETHER_HDR_LEN + 2 * ETHER_VLAN_ENCAP_LEN);
+    scctx->isc_tx_tso_segsize_max = BXE_TSO_MAX_SEG_SIZE;
+    scctx->isc_tx_pad = 3; /* parse BD, TSO header split, next-page BD */
+    scctx->isc_rss_table_size = T_ETH_INDIRECTION_TABLE_SIZE;
+    scctx->isc_max_frame_size =
+        (IP_HEADER_ALIGNMENT_PADDING + ETH_OVERHEAD + sc->mtu);
+    scctx->isc_txrx = &bxe_txrx;
+
+    capabilities =
+        (IFCAP_VLAN_MTU       |
+         IFCAP_VLAN_HWTAGGING |
+         IFCAP_VLAN_HWFILTER  |
+         IFCAP_RXCSUM         |
+         IFCAP_RXCSUM_IPV6    |
+         IFCAP_JUMBO_MTU      |
+         IFCAP_LRO            |
+         IFCAP_WOL_MAGIC);
+    if (!CHIP_IS_E1x(sc)) {
+        capabilities |=
+            (IFCAP_VLAN_HWTSO   |
+             IFCAP_VLAN_HWCSUM  |
+             IFCAP_TXCSUM       |
+             IFCAP_TXCSUM_IPV6  |
+             IFCAP_TSO4         |
+             IFCAP_TSO6);
+        scctx->isc_tx_csum_flags = (CSUM_IP      |
+                                    CSUM_TCP     |
+                                    CSUM_UDP     |
+                                    CSUM_IP6_TCP |
+                                    CSUM_IP6_UDP);
+    }
+    scctx->isc_capabilities = scctx->isc_capenable = capabilities;
+
+    iflib_set_mac(ctx, sc->link_params.mac_addr);
+
+    return (0);
+
+bxe_attach_fail:
+
+    bxe_teardown(sc, stage);
+
+    return (ENXIO);
 }
 
 static int
-bxe_debugnet_poll(if_t ifp, int count)
+bxe_if_attach_post(if_ctx_t ctx)
 {
-	struct bxe_softc *sc;
-	int i;
+    struct bxe_softc *sc = iflib_get_softc(ctx);
 
-	sc = if_getsoftc(ifp);
-	if ((if_getdrvflags(ifp) & IFF_DRV_RUNNING) == 0 ||
-	    !sc->link_vars.link_up)
-		return (ENOENT);
+    if (sc->scctx->isc_intr != IFLIB_INTR_MSIX) {
+        BLOGE(sc, "MSI-X is required\n");
+        return (ENXIO);
+    }
 
-	for (i = 0; i < sc->num_queues; i++)
-		(void)bxe_rxeof(sc, &sc->fp[i]);
-	(void)bxe_txeof(sc, &sc->fp[0]);
-	return (0);
+    bxe_add_sysctls(sc);
+
+    return (0);
 }
-#endif /* DEBUGNET */
+
+static int
+bxe_if_detach(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    int i;
+
+    BLOGD(sc, DBG_LOAD, "Starting detach...\n");
+
+    iflib_irq_free(ctx, &sc->sp_irq);
+    for (i = 0; i < sc->num_queues; i++) {
+        iflib_irq_free(ctx, &sc->fp[i].irq);
+    }
+
+    bxe_teardown(sc, BXE_STAGE_CDEV);
+
+    return (0);
+}
+
+static int
+bxe_if_shutdown(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+
+    BLOGD(sc, DBG_LOAD, "Starting shutdown...\n");
+
+    /* stop the periodic callout */
+    bxe_periodic_stop(sc);
+
+    if (sc->state != BXE_STATE_CLOSED) {
+        BXE_CORE_LOCK(sc);
+        bxe_nic_unload(sc, UNLOAD_NORMAL, FALSE);
+        BXE_CORE_UNLOCK(sc);
+    }
+
+    return (0);
+}
+
+static int
+bxe_if_tx_queues_alloc(if_ctx_t ctx, caddr_t *vaddrs, uint64_t *paddrs,
+                       int ntxqs, int ntxqsets)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    struct bxe_fastpath *fp;
+    int i;
+
+    MPASS(ntxqs == 1);
+
+    /* a fastpath carries one TX and one RX queue */
+    if (ntxqsets != sc->scctx->isc_nrxqsets) {
+        BLOGE(sc, "%d TX and %d RX queues, must match\n",
+              ntxqsets, sc->scctx->isc_nrxqsets);
+        return (EINVAL);
+    }
+
+    sc->num_queues = ntxqsets;
+
+    for (i = 0; i < ntxqsets; i++) {
+        fp = &sc->fp[i];
+        fp->tx_chain = (union eth_tx_bd_types *)vaddrs[i];
+        fp->tx_dma.vaddr = vaddrs[i];
+        fp->tx_dma.paddr = paddrs[i];
+    }
+
+    bxe_init_fp_mutexs(sc);
+
+    if (bxe_alloc_fp_hsi_mem(sc) != 0) {
+        bxe_free_fp_hsi_mem(sc);
+        bxe_destroy_fp_mutexs(sc);
+        return (ENOMEM);
+    }
+
+    return (0);
+}
+
+static int
+bxe_if_rx_queues_alloc(if_ctx_t ctx, caddr_t *vaddrs, uint64_t *paddrs,
+                       int nrxqs, int nrxqsets)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    struct bxe_fastpath *fp;
+    int i;
+
+    MPASS(nrxqs == 2);
+    MPASS(nrxqsets == sc->num_queues);
+
+    for (i = 0; i < nrxqsets; i++) {
+        fp = &sc->fp[i];
+        fp->rcq_chain = (union eth_rx_cqe *)vaddrs[i * nrxqs];
+        fp->rcq_dma.vaddr = vaddrs[i * nrxqs];
+        fp->rcq_dma.paddr = paddrs[i * nrxqs];
+        fp->rx_chain = (struct eth_rx_bd *)vaddrs[i * nrxqs + 1];
+        fp->rx_dma.vaddr = vaddrs[i * nrxqs + 1];
+        fp->rx_dma.paddr = paddrs[i * nrxqs + 1];
+    }
+
+    return (0);
+}
+
+static void
+bxe_if_queues_free(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+
+    bxe_free_fp_hsi_mem(sc);
+    bxe_destroy_fp_mutexs(sc);
+}
+
+static int
+bxe_if_msix_intr_assign(if_ctx_t ctx, int msix)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    char buf[16];
+    int i, rc;
+
+    sc->interrupt_mode = INTR_MODE_MSIX;
+    sc->intr_count = msix;
+
+    /* MSI-X vector 0 belongs to the default status block */
+    rc = iflib_irq_alloc_generic(ctx, &sc->sp_irq, 1, IFLIB_INTR_ADMIN,
+                                 bxe_intr_sp_filter, sc, 0, "sp");
+    if (rc != 0) {
+        BLOGE(sc, "Failed to register slowpath interrupt (%d)\n", rc);
+        return (rc);
+    }
+
+    for (i = 0; i < sc->num_queues; i++) {
+        snprintf(buf, sizeof(buf), "rxq%d", i);
+        rc = iflib_irq_alloc_generic(ctx, &sc->fp[i].irq, i + 2,
+                                     IFLIB_INTR_RXTX, bxe_intr_fp_filter,
+                                     &sc->fp[i], i, buf);
+        if (rc != 0) {
+            BLOGE(sc, "Failed to register fp[%d] interrupt (%d)\n", i, rc);
+            goto fail;
+        }
+    }
+
+    for (i = 0; i < sc->num_queues; i++) {
+        snprintf(buf, sizeof(buf), "txq%d", i);
+        iflib_softirq_alloc_generic(ctx, &sc->fp[i].irq, IFLIB_INTR_TX,
+                                    &sc->fp[i], i, buf);
+    }
+
+    return (0);
+
+fail:
+    iflib_irq_free(ctx, &sc->sp_irq);
+    for (i--; i >= 0; i--) {
+        iflib_irq_free(ctx, &sc->fp[i].irq);
+    }
+    return (rc);
+}
+
+static void
+bxe_if_init(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+
+    BXE_CORE_LOCK(sc);
+    if (bxe_init_locked(sc) != 0) {
+        iflib_init_failed(ctx);
+    }
+    BXE_CORE_UNLOCK(sc);
+}
+
+static void
+bxe_if_stop(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+
+    /* iflib also stops interfaces that were never brought up */
+    if (sc->state == BXE_STATE_CLOSED) {
+        return;
+    }
+
+    bxe_periodic_stop(sc);
+
+    BXE_CORE_LOCK(sc);
+    bxe_stop_locked(sc);
+    BXE_CORE_UNLOCK(sc);
+}
+
+static void
+bxe_if_intr_enable(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    struct bxe_fastpath *fp;
+    int i;
+
+    if (sc->state != BXE_STATE_OPEN) {
+        return;
+    }
+
+    for (i = 0; i < sc->num_queues; i++) {
+        fp = &sc->fp[i];
+        bxe_update_fp_sb_idx(fp);
+        bxe_ack_sb(sc, fp->igu_sb_id, USTORM_ID,
+                   le16toh(fp->fp_hc_idx), IGU_INT_ENABLE, 1);
+    }
+}
+
+static void
+bxe_if_intr_disable(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    int i;
+
+    /* status block IDs are only valid while loaded */
+    if (sc->state != BXE_STATE_OPEN) {
+        return;
+    }
+
+    for (i = 0; i < sc->num_queues; i++) {
+        bxe_ack_sb(sc, sc->fp[i].igu_sb_id, USTORM_ID, 0,
+                   IGU_INT_DISABLE, 0);
+    }
+}
+
+static int
+bxe_if_rx_queue_intr_enable(if_ctx_t ctx, uint16_t qid)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    struct bxe_fastpath *fp = &sc->fp[qid];
+
+    bxe_ack_sb(sc, fp->igu_sb_id, USTORM_ID,
+               le16toh(fp->fp_hc_idx), IGU_INT_ENABLE, 1);
+
+    return (0);
+}
+
+static int
+bxe_if_tx_queue_intr_enable(if_ctx_t ctx, uint16_t qid)
+{
+    return (bxe_if_rx_queue_intr_enable(ctx, qid));
+}
+
+static void
+bxe_if_multi_set(if_ctx_t ctx)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+
+    BXE_CORE_LOCK(sc);
+    bxe_set_rx_mode(sc);
+    BXE_CORE_UNLOCK(sc);
+}
+
+static int
+bxe_if_promisc_set(if_ctx_t ctx, int flags)
+{
+    bxe_if_multi_set(ctx);
+
+    return (0);
+}
+
+static int
+bxe_if_mtu_set(if_ctx_t ctx, uint32_t mtu)
+{
+    struct bxe_softc *sc = iflib_get_softc(ctx);
+    int mtu_min = (ETH_MIN_PACKET_SIZE - ETH_HLEN);
+    /* one cluster per frame */
+    int mtu_max = (MJUMPAGESIZE - ETH_OVERHEAD - IP_HEADER_ALIGNMENT_PADDING);
+
+    if ((mtu < mtu_min) || (mtu > mtu_max)) {
+        BLOGE(sc, "Unsupported MTU size %d (range is %d-%d)\n",
+              mtu, mtu_min, mtu_max);
+        return (EINVAL);
+    }
+
+    sc->mtu = mtu;
+    sc->scctx->isc_max_frame_size =
+        (IP_HEADER_ALIGNMENT_PADDING + ETH_OVERHEAD + mtu);
+
+    return (0);
+}
+
+static void
+bxe_if_media_status(if_ctx_t ctx, struct ifmediareq *ifmr)
+{
+    bxe_ifmedia_status(iflib_get_ifp(ctx), ifmr);
+}
+
+static int
+bxe_if_media_change(if_ctx_t ctx)
+{
+    return (bxe_ifmedia_update(iflib_get_ifp(ctx)));
+}
+
+static uint64_t
+bxe_if_get_counter(if_ctx_t ctx, ift_counter cnt)
+{
+    return (bxe_get_counter(iflib_get_ifp(ctx), cnt));
+}
+
+static int
+bxe_if_i2c_req(if_ctx_t ctx, struct ifi2creq *req)
+{
+    return (bxe_i2c_req(iflib_get_softc(ctx), req));
+}
+
+static bool
+bxe_if_needs_restart(if_ctx_t ctx, enum iflib_restart_event event)
+{
+    return (false);
+}

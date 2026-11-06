@@ -339,6 +339,10 @@ bxe_isc_txd_flush(void *arg, uint16_t qid, qidx_t pidx __unused)
 	struct bxe_softc *sc = arg;
 	struct bxe_fastpath *fp = &sc->fp[qid];
 
+	/* recovery unloads the chip before iflib resets */
+	if (__predict_false(sc->state != BXE_STATE_OPEN))
+		return;
+
 	DOORBELL(sc, fp->index, fp->tx_db.raw);
 
 	/* Prevent speculative reads from getting ahead of the status block. */
