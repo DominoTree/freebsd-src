@@ -15689,6 +15689,7 @@ bxe_if_attach_pre(if_ctx_t ctx)
     sysctl_ctx_init(&sc->sysctl_ctx);
 
     sc->state = BXE_STATE_CLOSED;
+    sc->recovery_state = BXE_RECOVERY_DONE;
 
     sc->dev  = dev;
     sc->unit = device_get_unit(dev);
@@ -16072,7 +16073,9 @@ bxe_if_stop(if_ctx_t ctx)
     struct bxe_softc *sc = iflib_get_softc(ctx);
 
     /* iflib also stops interfaces that were never brought up */
-    if (sc->state == BXE_STATE_CLOSED) {
+    if ((sc->state == BXE_STATE_CLOSED) &&
+        ((sc->recovery_state == BXE_RECOVERY_DONE) ||
+         (sc->recovery_state == BXE_RECOVERY_NIC_LOADING))) {
         return;
     }
 
