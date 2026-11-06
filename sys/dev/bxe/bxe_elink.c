@@ -8971,9 +8971,10 @@ static elink_status_t elink_8727_read_sfp_module_eeprom(struct elink_phy *phy,
 
 	return ELINK_STATUS_ERROR;
 }
-elink_status_t elink_read_sfp_module_eeprom(struct elink_phy *phy,
+static elink_status_t elink_read_sfp_eeprom(struct elink_phy *phy,
 				 struct elink_params *params, uint8_t dev_addr,
-				 uint16_t addr, uint16_t byte_cnt, uint8_t *o_buf)
+				 uint16_t addr, uint16_t byte_cnt, uint8_t *o_buf,
+				 uint8_t is_init)
 {
 	elink_status_t rc = 0;
 	struct bxe_softc *sc = params->sc;
@@ -9004,12 +9005,29 @@ elink_status_t elink_read_sfp_module_eeprom(struct elink_phy *phy,
 		xfer_size = (byte_cnt > ELINK_SFP_EEPROM_PAGE_SIZE) ?
 			ELINK_SFP_EEPROM_PAGE_SIZE : byte_cnt;
 		rc = read_func(phy, params, dev_addr, addr, xfer_size,
-			       user_data, 0);
+			       user_data, is_init);
 		byte_cnt -= xfer_size;
 		user_data += xfer_size;
 		addr += xfer_size;
 	}
 	return rc;
+}
+
+elink_status_t elink_read_sfp_module_eeprom(struct elink_phy *phy,
+				 struct elink_params *params, uint8_t dev_addr,
+				 uint16_t addr, uint16_t byte_cnt, uint8_t *o_buf)
+{
+	return elink_read_sfp_eeprom(phy, params, dev_addr, addr, byte_cnt,
+				     o_buf, 0);
+}
+
+/* As above, without power cycling the module on read failure */
+elink_status_t elink_read_sfp_module_eeprom_nocycle(struct elink_phy *phy,
+				 struct elink_params *params, uint8_t dev_addr,
+				 uint16_t addr, uint16_t byte_cnt, uint8_t *o_buf)
+{
+	return elink_read_sfp_eeprom(phy, params, dev_addr, addr, byte_cnt,
+				     o_buf, 1);
 }
 
 static elink_status_t elink_get_edc_mode(struct elink_phy *phy,

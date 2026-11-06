@@ -576,6 +576,9 @@ void elink_sfx7101_sp_sw_reset(struct bxe_softc *sc, struct elink_phy *phy);
 elink_status_t elink_read_sfp_module_eeprom(struct elink_phy *phy,
 				 struct elink_params *params, uint8_t dev_addr,
 				 uint16_t addr, uint16_t byte_cnt, uint8_t *o_buf);
+elink_status_t elink_read_sfp_module_eeprom_nocycle(struct elink_phy *phy,
+				 struct elink_params *params, uint8_t dev_addr,
+				 uint16_t addr, uint16_t byte_cnt, uint8_t *o_buf);
 
 void elink_hw_reset_phy(struct elink_params *params);
 

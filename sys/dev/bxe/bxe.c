@@ -3733,8 +3733,9 @@ bxe_i2c_req(struct bxe_softc *sc,
     phy = &sc->link_params.phy[bxe_get_cur_phy_idx(sc)];
 
     bxe_acquire_phy_lock(sc);
-    rc = elink_read_sfp_module_eeprom(phy, &sc->link_params, req->dev_addr,
-                                      req->offset, req->len, req->data);
+    rc = elink_read_sfp_module_eeprom_nocycle(phy, &sc->link_params,
+                                              req->dev_addr, req->offset,
+                                              req->len, req->data);
     bxe_release_phy_lock(sc);
 
     if (rc == ELINK_OP_NOT_SUPPORTED) {
@@ -10666,10 +10667,10 @@ bxe_media_refine_1g_sfp(struct bxe_softc *sc)
         return;
     }
 
-    if (elink_read_sfp_module_eeprom(phy, &sc->link_params,
-                                     ELINK_I2C_DEV_ADDR_A0,
-                                     BXE_SFF_1G_COMP_ADDR, 1,
-                                     &comp) != ELINK_STATUS_OK) {
+    if (elink_read_sfp_module_eeprom_nocycle(phy, &sc->link_params,
+                                             ELINK_I2C_DEV_ADDR_A0,
+                                             BXE_SFF_1G_COMP_ADDR, 1,
+                                             &comp) != ELINK_STATUS_OK) {
         return;
     }
 
