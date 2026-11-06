@@ -15199,13 +15199,6 @@ bxe_del_cdev(struct bxe_softc *sc)
         sc->eeprom = NULL;
     }
 
-    if (sc->grc_dump != NULL) {
-        free(sc->grc_dump, M_DEVBUF);
-        sc->grc_dump = NULL;
-    }
-    sc->grcdump_started = 0;
-    sc->grcdump_done = 0;
-
     sc->ioctl_dev = NULL;
 
     return;
@@ -15535,6 +15528,17 @@ bxe_teardown(struct bxe_softc *sc, enum bxe_attach_stage stage)
             sc->sp_tq = NULL;
         }
     }
+
+    if (stage >= BXE_STAGE_TASKS) {
+        taskqueue_drain_timeout(taskqueue_thread, &sc->sp_err_timeout_task);
+    }
+
+    if (sc->grc_dump != NULL) {
+        free(sc->grc_dump, M_DEVBUF);
+        sc->grc_dump = NULL;
+    }
+    sc->grcdump_started = 0;
+    sc->grcdump_done = 0;
 
     if (stage >= BXE_STAGE_HSI) {
         bxe_free_fp_hsi_mem(sc);
