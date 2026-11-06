@@ -44,7 +44,7 @@ struct if_txrx bxe_txrx = {
 	.ift_rxd_pkt_get = bxe_isc_rxd_pkt_get,
 	.ift_rxd_refill = bxe_isc_rxd_refill,
 	.ift_rxd_flush = bxe_isc_rxd_flush,
-	.ift_legacy_intr = NULL,
+	.ift_legacy_intr = bxe_intr_legacy_filter,
 };
 
 static int

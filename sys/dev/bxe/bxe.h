@@ -2114,6 +2114,8 @@ void bxe_igu_ack_sb(struct bxe_softc *sc, uint8_t igu_sb_id,
 void bxe_sp_event(struct bxe_softc *sc, struct bxe_fastpath *fp,
                   union eth_rx_cqe *rr_cqe);
 
+int  bxe_intr_legacy_filter(void *xsc);
+
 extern struct if_txrx bxe_txrx;
 
 void ecore_init_e1_firmware(struct bxe_softc *sc);

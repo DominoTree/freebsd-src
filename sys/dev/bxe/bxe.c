@@ -15629,6 +15629,43 @@ bxe_intr_fp_filter(void *xfp)
     return (FILTER_SCHEDULE_THREAD);
 }
 
+/* INTx/MSI: queue 0 and the slowpath share the vector */
+int
+bxe_intr_legacy_filter(void *xsc)
+{
+    struct bxe_softc *sc = (struct bxe_softc *)xsc;
+    struct bxe_fastpath *fp = &sc->fp[0];
+    uint16_t status, mask;
+    int rc = FILTER_STRAY;
+
+    /* a shared line can fire while the chip is unloaded */
+    if (sc->state == BXE_STATE_CLOSED) {
+        return (FILTER_STRAY);
+    }
+
+    status = bxe_ack_int(sc);
+
+    mask = (0x2 << (fp->index + CNIC_SUPPORT(sc)));
+    if (status & mask) {
+        rc = bxe_intr_fp_filter(fp);
+        status &= ~mask;
+    }
+
+    if (__predict_false(status & 0x1)) {
+        bxe_intr_sp_filter(sc);
+        if (rc == FILTER_STRAY) {
+            rc = FILTER_HANDLED;
+        }
+        status &= ~0x1;
+    }
+
+    if (__predict_false(status)) {
+        BLOGW(sc, "Unexpected fastpath status (0x%08x)!\n", status);
+    }
+
+    return (rc);
+}
+
 static void *
 bxe_register(device_t dev)
 {
@@ -15835,9 +15872,17 @@ bxe_if_attach_post(if_ctx_t ctx)
 {
     struct bxe_softc *sc = iflib_get_softc(ctx);
 
-    if (sc->scctx->isc_intr != IFLIB_INTR_MSIX) {
-        BLOGE(sc, "MSI-X is required\n");
-        return (ENXIO);
+    switch (sc->scctx->isc_intr) {
+    case IFLIB_INTR_MSIX:
+        break;
+    case IFLIB_INTR_MSI:
+        sc->interrupt_mode = INTR_MODE_MSI;
+        sc->intr_count = 1;
+        break;
+    default:
+        sc->interrupt_mode = INTR_MODE_INTX;
+        sc->intr_count = 1;
+        break;
     }
 
     bxe_add_sysctls(sc);
@@ -15857,6 +15902,10 @@ bxe_if_detach(if_ctx_t ctx)
     for (i = 0; i < sc->num_queues; i++) {
         iflib_irq_free(ctx, &sc->fp[i].irq);
     }
+
+    /* iflib frees an INTx/MSI vector after detach */
+    sc->state = BXE_STATE_CLOSED;
+    atomic_thread_fence_seq_cst();
 
     bxe_teardown(sc, BXE_STAGE_CDEV);
 
