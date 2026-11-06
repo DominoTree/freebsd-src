@@ -3720,6 +3720,17 @@ iflib_parse_header(iflib_txq_t txq, if_pkt_info_t pi, struct mbuf **mp)
 			}
 			if (IS_TSO4(pi)) {
 				MPASS(ip->ip_p == IPPROTO_TCP);
+				hlen = pi->ipi_ehdrlen + pi->ipi_ip_hlen +
+				    pi->ipi_tcp_hlen;
+				if (__predict_false(m->m_len < hlen)) {
+					txq->ift_pullups++;
+					if ((m = m_pullup(m, hlen)) == NULL)
+						return (ENOMEM);
+					ip = (struct ip *)(m->m_data +
+					    pi->ipi_ehdrlen);
+					th = (struct tcphdr *)((char *)ip +
+					    pi->ipi_ip_hlen);
+				}
 				/*
 				 * TSO always requires hardware checksum offload.
 				 */
@@ -3777,6 +3788,18 @@ iflib_parse_header(iflib_txq_t txq, if_pkt_info_t pi, struct mbuf **mp)
 			}
 			if (IS_TSO6(pi)) {
 				MPASS(ip6->ip6_nxt == IPPROTO_TCP);
+				if (__predict_false(m->m_len < pi->ipi_ehdrlen +
+				    pi->ipi_ip_hlen + pi->ipi_tcp_hlen)) {
+					txq->ift_pullups++;
+					if ((m = m_pullup(m, pi->ipi_ehdrlen +
+					    pi->ipi_ip_hlen + pi->ipi_tcp_hlen)) ==
+					    NULL)
+						return (ENOMEM);
+					ip6 = (struct ip6_hdr *)(m->m_data +
+					    pi->ipi_ehdrlen);
+					th = (struct tcphdr *)((caddr_t)ip6 +
+					    pi->ipi_ip_hlen);
+				}
 				/*
 				 * TSO always requires hardware checksum offload.
 				 */
