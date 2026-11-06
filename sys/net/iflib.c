@@ -1001,8 +1001,15 @@ iflib_netmap_register(struct netmap_adapter *na, int onoff)
 	iflib_init_locked(ctx);
 	IFDI_CRCSTRIP_SET(ctx, onoff, iflib_crcstrip); // XXX why twice ?
 	status = ctx->ifc_datapath_state == IFLIB_DP_RUNNING ? 0 : 1;
-	if (status)
+	if (status) {
 		nm_clear_native_flags(na);
+		if (onoff) {
+			iflib_stop(ctx);
+			if (!CTX_IS_VF(ctx))
+				IFDI_CRCSTRIP_SET(ctx, 0, iflib_crcstrip);
+			iflib_init_locked(ctx);
+		}
+	}
 	CTX_UNLOCK(ctx);
 	return (status);
 }
