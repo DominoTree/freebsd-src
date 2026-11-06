@@ -1485,10 +1485,8 @@ struct bxe_softc {
 
     /* user configs */
     int      num_queues;
-    int      max_rx_bufs;
     int      hc_rx_ticks;
     int      hc_tx_ticks;
-    int      rx_budget;
     int      max_aggregation_size;
     int      mrrs;
     int      autogreeen;

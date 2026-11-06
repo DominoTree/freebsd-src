@@ -22,7 +22,7 @@
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF
 .\" THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd April 29, 2012
+.Dd November 6, 2026
 .Dt BXE 4
 .Os
 .Sh NAME
@@ -96,34 +96,12 @@ DEFAULT = 0
 Sets the default logging level of the driver.
 See the Diagnostics and Debugging
 section below for more details.
-.It Va hw.bxe.interrupt_mode
-DEFAULT = 2
-.br
-Sets the default interrupt mode: 0=IRQ, 1=MSI, 2=MSIX.
-If set to MSIX and
-allocation fails, the driver will roll back and attempt MSI allocation.
-If MSI
-allocation fails, the driver will roll back and attempt fixed level IRQ
-allocation.
-If IRQ allocation fails, then the driver load fails.
-With MSI/MSIX,
-the driver attempts to allocate a vector for each queue in addition to one more
-for default processing.
 .It Va hw.bxe.queue_count
 DEFAULT = 4
 .br
 Sets the default number of fast path packet processing queues.
 Note that one
 MSI/MSIX interrupt vector is allocated per-queue.
-.It Va hw.bxe.max_rx_bufs
-DEFAULT = 0
-.br
-Sets the maximum number of receive buffers to allocate per-queue.
-Zero(0) means
-to allocate a receive buffer for every buffer descriptor.
-By default this
-equates to 4080 buffers per-queue which is the maximum value for this config
-parameter.
 .It Va hw.bxe.hc_rx_ticks
 DEFAULT = 25
 .br
@@ -132,20 +110,13 @@ Sets the number of ticks for host interrupt coalescing in the receive path.
 DEFAULT = 50
 .br
 Sets the number of ticks for host interrupt coalescing in the transmit path.
-.It Va hw.bxe.rx_budget
-DEFAULT = 0xffffffff
-.br
-Sets the maximum number of receive packets to process in an interrupt.
-If the
-budget is reached then the remaining/pending packets will be processed in a
-scheduled taskqueue.
 .It Va hw.bxe.max_aggregation_size
 DEFAULT = 32768
 .br
 Sets the maximum LRO aggregation byte size.
 The higher the value the more
 packets the hardware will aggregate.
-Maximum is 65K.
+Maximum is 32768.
 .It Va hw.bxe.mrrs
 DEFAULT = -1
 .br
@@ -160,17 +131,13 @@ DEFAULT = 0
 Enable/Disable 4-tuple RSS for UDP: 0=DISABLED, 1=ENABLED
 .El
 .Pp
-Special care must be taken when modifying the number of queues and receive
-buffers.
+Each receive queue holds 2048 receive clusters and 2048 pages for jumbo
+frames and LRO.
+Special care must be taken when modifying the number of queues.
 .Fx
 imposes a limit on the maximum number of
 .Xr mbuf 9
 allocations.
-If buffer allocations fail, the interface initialization will fail
-and the interface will not be usable.
-The driver does not make a best effort
-for buffer allocations.
-It is an all or nothing effort.
 .Pp
 You can tweak the
 .Xr mbuf 9
@@ -198,15 +165,10 @@ See
 .Va hw.bxe.debug
 above and
 the Diagnostics and Debugging section below for more details.
-.It Va dev.bxe.#.rx_budget
-DEFAULT = 0xffffffff
-.br
-Sets the maximum number of receive packets to process in an interrupt for the
-driver instance.
-See
-.Va hw.bxe.rx_budget
-above for more details.
 .El
+.Pp
+Interrupt type and per-queue processing limits are set through
+.Xr iflib 4 .
 .Pp
 Additional items can be configured using
 .Xr ifconfig 8 :
@@ -324,6 +286,7 @@ or by E-mail at
 .Xr netstat 1 ,
 .Xr altq 4 ,
 .Xr arp 4 ,
+.Xr iflib 4 ,
 .Xr netintro 4 ,
 .Xr ng_ether 4 ,
 .Xr vlan 4 ,

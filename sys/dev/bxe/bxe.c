@@ -319,20 +319,10 @@ unsigned long bxe_debug = 0;
 SYSCTL_ULONG(_hw_bxe, OID_AUTO, debug, CTLFLAG_RDTUN,
              &bxe_debug, 0, "Debug logging mode");
 
-/* Interrupt Mode: 0 (IRQ), 1 (MSI/IRQ), and 2 (MSI-X/MSI/IRQ) */
-static int bxe_interrupt_mode = INTR_MODE_MSIX;
-SYSCTL_INT(_hw_bxe, OID_AUTO, interrupt_mode, CTLFLAG_RDTUN,
-           &bxe_interrupt_mode, 0, "Interrupt (MSI-X/MSI/INTx) mode");
-
 /* Number of Queues: 0 (Auto) or 1 to 16 (fixed queue number) */
 static int bxe_queue_count = 4;
 SYSCTL_INT(_hw_bxe, OID_AUTO, queue_count, CTLFLAG_RDTUN,
            &bxe_queue_count, 0, "Multi-Queue queue count");
-
-/* max number of buffers per queue (default RX_BD_USABLE) */
-static int bxe_max_rx_bufs = 0;
-SYSCTL_INT(_hw_bxe, OID_AUTO, max_rx_bufs, CTLFLAG_RDTUN,
-           &bxe_max_rx_bufs, 0, "Maximum Number of Rx Buffers Per Queue");
 
 /* Host interrupt coalescing RX tick timer (usecs) */
 static int bxe_hc_rx_ticks = 25;
@@ -343,11 +333,6 @@ SYSCTL_INT(_hw_bxe, OID_AUTO, hc_rx_ticks, CTLFLAG_RDTUN,
 static int bxe_hc_tx_ticks = 50;
 SYSCTL_INT(_hw_bxe, OID_AUTO, hc_tx_ticks, CTLFLAG_RDTUN,
            &bxe_hc_tx_ticks, 0, "Host Coalescing Tx ticks");
-
-/* Maximum number of Rx packets to process at a time */
-static int bxe_rx_budget = 0xffffffff;
-SYSCTL_INT(_hw_bxe, OID_AUTO, rx_budget, CTLFLAG_RDTUN,
-           &bxe_rx_budget, 0, "Rx processing budget");
 
 /* Maximum LRO aggregation size */
 static int bxe_max_aggregation_size = 0;
@@ -10527,25 +10512,9 @@ bxe_get_tunable_params(struct bxe_softc *sc)
 {
     /* sanity checks */
 
-    if ((bxe_interrupt_mode != INTR_MODE_INTX) &&
-        (bxe_interrupt_mode != INTR_MODE_MSI)  &&
-        (bxe_interrupt_mode != INTR_MODE_MSIX)) {
-        BLOGW(sc, "invalid interrupt_mode value (%d)\n", bxe_interrupt_mode);
-        bxe_interrupt_mode = INTR_MODE_MSIX;
-    }
-
     if ((bxe_queue_count < 0) || (bxe_queue_count > MAX_RSS_CHAINS)) {
         BLOGW(sc, "invalid queue_count value (%d)\n", bxe_queue_count);
         bxe_queue_count = 0;
-    }
-
-    if ((bxe_max_rx_bufs < 1) || (bxe_max_rx_bufs > RX_BD_USABLE)) {
-        if (bxe_max_rx_bufs == 0) {
-            bxe_max_rx_bufs = RX_BD_USABLE;
-        } else {
-            BLOGW(sc, "invalid max_rx_bufs (%d)\n", bxe_max_rx_bufs);
-            bxe_max_rx_bufs = 2048;
-        }
     }
 
     if ((bxe_hc_rx_ticks < 1) || (bxe_hc_rx_ticks > 100)) {
@@ -10562,7 +10531,7 @@ bxe_get_tunable_params(struct bxe_softc *sc)
         bxe_max_aggregation_size = TPA_AGG_SIZE;
     }
 
-    if (bxe_max_aggregation_size > 0xffff) {
+    if (bxe_max_aggregation_size > TPA_AGG_SIZE) {
         BLOGW(sc, "invalid max_aggregation_size (%d)\n",
               bxe_max_aggregation_size);
         bxe_max_aggregation_size = TPA_AGG_SIZE;
@@ -10585,8 +10554,6 @@ bxe_get_tunable_params(struct bxe_softc *sc)
 
     /* pull in user settings */
 
-    sc->interrupt_mode       = bxe_interrupt_mode;
-    sc->max_rx_bufs          = bxe_max_rx_bufs;
     sc->hc_rx_ticks          = bxe_hc_rx_ticks;
     sc->hc_tx_ticks          = bxe_hc_tx_ticks;
     sc->max_aggregation_size = bxe_max_aggregation_size;
@@ -10594,35 +10561,27 @@ bxe_get_tunable_params(struct bxe_softc *sc)
     sc->autogreeen           = bxe_autogreeen;
     sc->udp_rss              = bxe_udp_rss;
 
-    if (bxe_interrupt_mode == INTR_MODE_INTX) {
-        sc->num_queues = 1;
-    } else { /* INTR_MODE_MSI or INTR_MODE_MSIX */
-        sc->num_queues =
-            min((bxe_queue_count ? bxe_queue_count : mp_ncpus),
-                MAX_RSS_CHAINS);
-        if (sc->num_queues > mp_ncpus) {
-            sc->num_queues = mp_ncpus;
-        }
+    sc->num_queues =
+        min((bxe_queue_count ? bxe_queue_count : mp_ncpus),
+            MAX_RSS_CHAINS);
+    if (sc->num_queues > mp_ncpus) {
+        sc->num_queues = mp_ncpus;
     }
 
     BLOGD(sc, DBG_LOAD,
           "User Config: "
           "debug=0x%lx "
-          "interrupt_mode=%d "
           "queue_count=%d "
           "hc_rx_ticks=%d "
           "hc_tx_ticks=%d "
-          "rx_budget=%d "
           "max_aggregation_size=%d "
           "mrrs=%d "
           "autogreeen=%d "
           "udp_rss=%d\n",
           bxe_debug,
-          sc->interrupt_mode,
           sc->num_queues,
           sc->hc_rx_ticks,
           sc->hc_tx_ticks,
-          bxe_rx_budget,
           sc->max_aggregation_size,
           sc->mrrs,
           sc->autogreeen,
@@ -12519,11 +12478,6 @@ bxe_add_sysctls(struct bxe_softc *sc)
     SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "grcdump_done",
                    CTLFLAG_RD, &sc->grcdump_done, 0,
                    "set by driver when grcdump is done");
-
-    sc->rx_budget = bxe_rx_budget;
-    SYSCTL_ADD_UINT(ctx, children, OID_AUTO, "rx_budget",
-                    CTLFLAG_RW, &sc->rx_budget, 0,
-                    "rx processing budget");
 
     SYSCTL_ADD_PROC(ctx, children, OID_AUTO, "pause_param",
         CTLTYPE_UINT | CTLFLAG_RW | CTLFLAG_MPSAFE, sc, 0,
