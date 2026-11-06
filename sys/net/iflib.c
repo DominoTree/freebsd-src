@@ -3151,7 +3151,7 @@ assemble_segments(iflib_rxq_t rxq, if_rxd_info_t ri, if_rxsd_t sd, int *pf_rv)
 	mh = NULL;
 	consumed = false;
 	*pf_rv = PFIL_PASS;
-	pf_rv_ptr = pf_rv;
+	pf_rv_ptr = ri->iri_nfrags == 1 ? pf_rv : NULL;
 	do {
 		m = rxd_frag_to_sd(rxq, &ri->iri_frags[i], !consumed, sd,
 		    pf_rv_ptr, ri);
@@ -3251,6 +3251,10 @@ iflib_rxd_pkt_get(iflib_rxq_t rxq, if_rxd_info_t ri)
 	m->m_pkthdr.csum_flags = ri->iri_csum_flags;
 	m->m_pkthdr.csum_data = ri->iri_csum_data;
 	m->m_pkthdr.rcv_tstmp = ri->iri_rcv_tstmp;
+	if (ri->iri_nfrags > 1 && rxq->pfil != NULL &&
+	    PFIL_HOOKED_IN(rxq->pfil) &&
+	    pfil_mbuf_in(rxq->pfil, &m, ri->iri_ifp, NULL) != PFIL_PASS)
+		return (NULL);
 	return (m);
 }
 
