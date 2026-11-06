@@ -7447,11 +7447,12 @@ iflib_msix_init(if_ctx_t ctx)
 	}
 
 msi:
-	vectors = pci_msi_count(dev);
+	msgs = pci_msi_count(dev);
+	vectors = 1;
 	scctx->isc_nrxqsets = 1;
 	scctx->isc_ntxqsets = 1;
 	scctx->isc_vectors = vectors;
-	if (vectors == 1 && pci_alloc_msi(dev, &vectors) == 0) {
+	if (msgs > 0 && pci_alloc_msi(dev, &vectors) == 0) {
 		device_printf(dev, "Using an MSI interrupt\n");
 		scctx->isc_intr = IFLIB_INTR_MSI;
 	} else {
