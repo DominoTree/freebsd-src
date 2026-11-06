@@ -10592,9 +10592,27 @@ bxe_get_tunable_params(struct bxe_softc *sc)
 }
 
 static int
+bxe_media_port_type(struct bxe_softc *sc)
+{
+    switch (sc->link_params.phy[bxe_get_cur_phy_idx(sc)].media_type) {
+    case ELINK_ETH_PHY_SFPP_10G_FIBER:
+    case ELINK_ETH_PHY_XFP_FIBER:
+    case ELINK_ETH_PHY_SFP_1G_FIBER:
+    case ELINK_ETH_PHY_KR:
+    case ELINK_ETH_PHY_CX4:
+        return (PORT_FIBRE);
+    case ELINK_ETH_PHY_DA_TWINAX:
+        return (PORT_DA);
+    case ELINK_ETH_PHY_BASE_T:
+        return (PORT_TP);
+    default:
+        return (PORT_OTHER);
+    }
+}
+
+static int
 bxe_media_detect(struct bxe_softc *sc)
 {
-    int port_type;
     uint32_t phy_idx = bxe_get_cur_phy_idx(sc);
 
     switch (sc->link_params.phy[phy_idx].media_type) {
@@ -10602,49 +10620,41 @@ bxe_media_detect(struct bxe_softc *sc)
     case ELINK_ETH_PHY_XFP_FIBER:
         BLOGI(sc, "Found 10Gb Fiber media.\n");
         sc->media = IFM_10G_SR;
-        port_type = PORT_FIBRE;
         break;
     case ELINK_ETH_PHY_SFP_1G_FIBER:
         BLOGI(sc, "Found 1Gb Fiber media.\n");
         sc->media = IFM_1000_SX;
-        port_type = PORT_FIBRE;
         break;
     case ELINK_ETH_PHY_KR:
     case ELINK_ETH_PHY_CX4:
         BLOGI(sc, "Found 10GBase-CX4 media.\n");
         sc->media = IFM_10G_CX4;
-        port_type = PORT_FIBRE;
         break;
     case ELINK_ETH_PHY_DA_TWINAX:
         BLOGI(sc, "Found 10Gb Twinax media.\n");
         sc->media = IFM_10G_TWINAX;
-        port_type = PORT_DA;
         break;
     case ELINK_ETH_PHY_BASE_T:
         if (sc->link_params.speed_cap_mask[0] &
             PORT_HW_CFG_SPEED_CAPABILITY_D0_10G) {
             BLOGI(sc, "Found 10GBase-T media.\n");
             sc->media = IFM_10G_T;
-            port_type = PORT_TP;
         } else {
             BLOGI(sc, "Found 1000Base-T media.\n");
             sc->media = IFM_1000_T;
-            port_type = PORT_TP;
         }
         break;
     case ELINK_ETH_PHY_NOT_PRESENT:
         BLOGI(sc, "Media not present.\n");
         sc->media = 0;
-        port_type = PORT_OTHER;
         break;
     case ELINK_ETH_PHY_UNSPECIFIED:
     default:
         BLOGI(sc, "Unknown media!\n");
         sc->media = 0;
-        port_type = PORT_OTHER;
         break;
     }
-    return port_type;
+    return (bxe_media_port_type(sc));
 }
 
 /* SFF-8472 table 3.5 byte 6, gigabit ethernet compliance codes. */
@@ -15318,7 +15328,7 @@ bxe_get_settings(struct bxe_softc *sc, bxe_dev_setting_t *dev_p)
         dev_p->speed = SPEED_UNKNOWN;
     }
 
-    dev_p->port = bxe_media_detect(sc);
+    dev_p->port = bxe_media_port_type(sc);
 
     ext_phy_config = SHMEM_RD(sc,
                          dev_info.port_hw_config[port].external_phy_config);
