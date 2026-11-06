@@ -307,6 +307,20 @@ struct bxe_prev_list_node {
 };
 static LIST_HEAD(, bxe_prev_list_node) bxe_prev_list = LIST_HEAD_INITIALIZER(bxe_prev_list);
 
+static void
+bxe_prev_list_free(void *arg __unused)
+{
+    struct bxe_prev_list_node *tmp;
+
+    mtx_lock(&bxe_prev_mtx);
+    while ((tmp = LIST_FIRST(&bxe_prev_list)) != NULL) {
+        LIST_REMOVE(tmp, node);
+        free(tmp, M_DEVBUF);
+    }
+    mtx_unlock(&bxe_prev_mtx);
+}
+SYSUNINIT(bxe_prev_list, SI_SUB_DRIVERS, SI_ORDER_ANY, bxe_prev_list_free, NULL);
+
 static int load_count[2][3] = { {0} }; /* per-path: 0-common, 1-port0, 2-port1 */
 
 /* Tunable device values... */
