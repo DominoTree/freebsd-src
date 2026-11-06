@@ -76,6 +76,7 @@ dev/atkbdc/psm.c		optional	psm atkbdc
 dev/atopcase/atopcase.c		optional	atopcase acpi hid spibus
 dev/atopcase/atopcase_acpi.c	optional	atopcase acpi hid spibus
 dev/bxe/bxe.c                   optional	bxe pci
+dev/bxe/bxe_txrx.c              optional	bxe pci
 dev/bxe/bxe_stats.c             optional	bxe pci
 dev/bxe/bxe_debug.c             optional	bxe pci
 dev/bxe/ecore_sp.c              optional	bxe pci

@@ -659,11 +659,6 @@ static void    bxe_int_disable(struct bxe_softc *sc);
 static int     bxe_release_leader_lock(struct bxe_softc *sc);
 static void    bxe_pf_disable(struct bxe_softc *sc);
 static void    bxe_free_fp_buffers(struct bxe_softc *sc);
-static inline void bxe_update_rx_prod(struct bxe_softc    *sc,
-                                      struct bxe_fastpath *fp,
-                                      uint16_t            rx_bd_prod,
-                                      uint16_t            rx_cq_prod,
-                                      uint16_t            rx_sge_prod);
 static void    bxe_link_report_locked(struct bxe_softc *sc);
 static void    bxe_link_report(struct bxe_softc *sc);
 static void    bxe_link_status_update(struct bxe_softc *sc);
@@ -2668,7 +2663,7 @@ bxe_has_rx_work(struct bxe_fastpath *fp)
     return (fp->rx_cq_cons != rx_cq_cons_sb);
 }
 
-static void
+void
 bxe_sp_event(struct bxe_softc    *sc,
              struct bxe_fastpath *fp,
              union eth_rx_cqe    *rr_cqe)
@@ -9813,44 +9808,6 @@ bxe_init_eth_fp(struct bxe_softc *sc,
 
     BLOGD(sc, DBG_LOAD, "fp[%d]: sb=%p cl_id=%d fw_sb=%d igu_sb=%d\n",
           idx, fp->status_block.e2_sb, fp->cl_id, fp->fw_sb_id, fp->igu_sb_id);
-}
-
-static inline void
-bxe_update_rx_prod(struct bxe_softc    *sc,
-                   struct bxe_fastpath *fp,
-                   uint16_t            rx_bd_prod,
-                   uint16_t            rx_cq_prod,
-                   uint16_t            rx_sge_prod)
-{
-    struct ustorm_eth_rx_producers rx_prods = { 0 };
-    uint32_t i;
-
-    /* update producers */
-    rx_prods.bd_prod  = rx_bd_prod;
-    rx_prods.cqe_prod = rx_cq_prod;
-    rx_prods.sge_prod = rx_sge_prod;
-
-    /*
-     * Make sure that the BD and SGE data is updated before updating the
-     * producers since FW might read the BD/SGE right after the producer
-     * is updated.
-     * This is only applicable for weak-ordered memory model archs such
-     * as IA-64. The following barrier is also mandatory since FW will
-     * assumes BDs must have buffers.
-     */
-    wmb();
-
-    for (i = 0; i < (sizeof(rx_prods) / 4); i++) {
-        REG_WR(sc,
-               (fp->ustorm_rx_prods_offset + (i * 4)),
-               ((uint32_t *)&rx_prods)[i]);
-    }
-
-    wmb(); /* keep prod updates ordered */
-
-    BLOGD(sc, DBG_RX,
-          "RX fp[%d]: wrote prods bd_prod=%u cqe_prod=%u sge_prod=%u\n",
-          fp->index, rx_bd_prod, rx_cq_prod, rx_sge_prod);
 }
 
 static void

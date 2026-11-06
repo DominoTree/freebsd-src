@@ -6,6 +6,7 @@ BXE	= ${SYSDIR}/dev/bxe
 KMOD	= if_bxe
 SRCS	= device_if.h bus_if.h pci_if.h
 SRCS	+= bxe.c               \
+           bxe_txrx.c          \
            bxe_stats.c         \
            bxe_debug.c         \
            bxe_elink.c         \

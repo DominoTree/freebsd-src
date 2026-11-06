@@ -60,6 +60,7 @@
 #include <net/if_dl.h>
 #include <net/if_var.h>
 #include <net/if_media.h>
+#include <net/iflib.h>
 #include <net/if_vlan_var.h>
 #include <net/bpf.h>
 
@@ -638,6 +639,8 @@ struct bxe_fastpath {
     /* Transmit buffer descriptor producer index. */
     uint16_t tx_bd_prod;
     uint16_t tx_bd_cons;
+    uint16_t tx_pkt_bd_end[TX_BD_TOTAL]; /* tx_bd_prod after each packet */
+    qidx_t   rx_bd_fl_idx[RX_BD_TOTAL];  /* iflib free list index per BD */
 
     uint64_t sge_mask[RX_SGE_MASK_LEN];
     uint16_t rx_sge_prod;
@@ -2136,6 +2139,11 @@ void bxe_igu_ack_sb(struct bxe_softc *sc, uint8_t igu_sb_id,
                     uint8_t segment, uint16_t index, uint8_t op,
                     uint8_t update);
 
+void bxe_sp_event(struct bxe_softc *sc, struct bxe_fastpath *fp,
+                  union eth_rx_cqe *rr_cqe);
+
+extern struct if_txrx bxe_txrx;
+
 void ecore_init_e1_firmware(struct bxe_softc *sc);
 void ecore_init_e1h_firmware(struct bxe_softc *sc);
 void ecore_init_e2_firmware(struct bxe_softc *sc);
@@ -2427,6 +2435,44 @@ bxe_stats_id(struct bxe_fastpath *fp)
     }
 
     return (fp->cl_id + SC_PORT(sc) * FP_SB_MAX_E1x);
+}
+
+static inline void
+bxe_update_rx_prod(struct bxe_softc    *sc,
+                   struct bxe_fastpath *fp,
+                   uint16_t            rx_bd_prod,
+                   uint16_t            rx_cq_prod,
+                   uint16_t            rx_sge_prod)
+{
+    struct ustorm_eth_rx_producers rx_prods = { 0 };
+    uint32_t i;
+
+    /* update producers */
+    rx_prods.bd_prod  = rx_bd_prod;
+    rx_prods.cqe_prod = rx_cq_prod;
+    rx_prods.sge_prod = rx_sge_prod;
+
+    /*
+     * Make sure that the BD and SGE data is updated before updating the
+     * producers since FW might read the BD/SGE right after the producer
+     * is updated.
+     * This is only applicable for weak-ordered memory model archs such
+     * as IA-64. The following barrier is also mandatory since FW will
+     * assumes BDs must have buffers.
+     */
+    wmb();
+
+    for (i = 0; i < (sizeof(rx_prods) / 4); i++) {
+        REG_WR(sc,
+               (fp->ustorm_rx_prods_offset + (i * 4)),
+               ((uint32_t *)&rx_prods)[i]);
+    }
+
+    wmb(); /* keep prod updates ordered */
+
+    BLOGD(sc, DBG_RX,
+          "RX fp[%d]: wrote prods bd_prod=%u cqe_prod=%u sge_prod=%u\n",
+          fp->index, rx_bd_prod, rx_cq_prod, rx_sge_prod);
 }
 
 #endif /* __BXE_H__ */
