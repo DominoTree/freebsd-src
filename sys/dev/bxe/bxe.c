@@ -16008,6 +16008,12 @@ bxe_if_init(if_ctx_t ctx)
 {
     struct bxe_softc *sc = iflib_get_softc(ctx);
 
+    if (if_getcapenable(sc->ifp) & IFCAP_NETMAP) {
+        BLOGE(sc, "netmap is not supported\n");
+        iflib_init_failed(ctx);
+        return;
+    }
+
     BXE_CORE_LOCK(sc);
     if (bxe_init_locked(sc) != 0) {
         iflib_init_failed(ctx);
