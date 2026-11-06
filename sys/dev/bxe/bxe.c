@@ -9236,7 +9236,6 @@ void
 bxe_parity_recover(struct bxe_softc *sc)
 {
     uint8_t global = FALSE;
-    uint32_t error_recovered, error_unrecovered;
 
 
     if ((sc->recovery_state == BXE_RECOVERY_FAILED) &&
@@ -9395,22 +9394,13 @@ bxe_parity_recover(struct bxe_softc *sc)
                         return;
                      }
 
-                     error_recovered =
-                         sc->eth_stats.recoverable_error;
-                     error_unrecovered =
-                         sc->eth_stats.unrecoverable_error;
                      BXE_CORE_LOCK(sc);
                      sc->recovery_state = BXE_RECOVERY_NIC_LOADING;
-                     error_recovered++;
                      BLOGI(sc, "Recovery reloading after errors %x,"
                         " state=0x%x recovery_state=0x%x\n",
                         sc->error_status, sc->state, sc->recovery_state);
                      sc->error_status = 0;
                      BXE_CORE_UNLOCK(sc);
-                     sc->eth_stats.recoverable_error =
-                         error_recovered;
-                     sc->eth_stats.unrecoverable_error =
-                         error_unrecovered;
 
                      /* reload through iflib so its ring state resets */
                      iflib_request_reset_if_up(sc->ctx);
@@ -9732,9 +9722,12 @@ bxe_init_locked(struct bxe_softc *sc)
     int other_engine = SC_PATH(sc) ? 0 : 1;
     uint8_t other_load_status, load_status;
     uint8_t global = FALSE;
+    bool reloading;
     int rc;
 
     BXE_CORE_LOCK_ASSERT(sc);
+
+    reloading = (sc->recovery_state == BXE_RECOVERY_NIC_LOADING);
 
     if((sc->state == BXE_STATE_ERROR) &&
         (sc->recovery_state == BXE_RECOVERY_FAILED)) {
@@ -9803,6 +9796,18 @@ bxe_init_locked_done:
 
     if (rc) {
         BLOGE(sc, "Initialization failed\n");
+    }
+
+    if (reloading) {
+        if (rc) {
+            sc->eth_stats.unrecoverable_error++;
+            sc->recovery_state = BXE_RECOVERY_FAILED;
+            sc->state = BXE_STATE_ERROR;
+            BLOGE(sc, "Recovery is NOT successful\n");
+        } else {
+            sc->eth_stats.recoverable_error++;
+            BLOGI(sc, "Recovery is successful\n");
+        }
     }
 
     return (rc);
