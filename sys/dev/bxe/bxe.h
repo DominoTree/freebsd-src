@@ -1501,6 +1501,7 @@ struct bxe_softc {
 
     /* interrupt allocations */
     struct if_irq   sp_irq;
+    struct sysctl_ctx_list sysctl_ctx;
     int             intr_count;
     uint8_t         igu_dsb_id;
     uint8_t         igu_base_sb;

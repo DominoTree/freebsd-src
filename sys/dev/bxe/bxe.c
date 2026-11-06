@@ -12422,7 +12422,7 @@ bxe_add_sysctls(struct bxe_softc *sc)
     uint32_t q_stat;
     int i, j, temp_dk;
 
-    ctx = device_get_sysctl_ctx(sc->dev);
+    ctx = &sc->sysctl_ctx;
     children = SYSCTL_CHILDREN(device_get_sysctl_tree(sc->dev));
 
     SYSCTL_ADD_STRING(ctx, children, OID_AUTO, "version",
@@ -15654,6 +15654,7 @@ bxe_if_attach_pre(if_ctx_t ctx)
     sc->ctx   = ctx;
     sc->scctx = scctx;
     sc->ifp   = iflib_get_ifp(ctx);
+    sysctl_ctx_init(&sc->sysctl_ctx);
 
     sc->state = BXE_STATE_CLOSED;
 
@@ -15861,6 +15862,8 @@ bxe_if_detach(if_ctx_t ctx)
     int i;
 
     BLOGD(sc, DBG_LOAD, "Starting detach...\n");
+
+    sysctl_ctx_free(&sc->sysctl_ctx);
 
     iflib_irq_free(ctx, &sc->sp_irq);
     for (i = 0; i < sc->num_queues; i++) {
