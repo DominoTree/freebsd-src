@@ -1050,6 +1050,24 @@ ipcp_ValidateReq(struct ipcp *ipcp, struct in_addr ip, struct fsm_decode *dec)
   dec->ackend += 4;
 }
 
+static int
+IpcpValidOptionLen(const struct fsm_opt *opt)
+{
+  switch (opt->hdr.id) {
+  case TY_IPADDR:
+  case TY_PRIMARY_DNS:
+  case TY_SECONDARY_DNS:
+  case TY_PRIMARY_NBNS:
+  case TY_SECONDARY_NBNS:
+    return opt->hdr.len == 6;
+  case TY_IPADDRS:
+    return opt->hdr.len == 10;
+  case TY_COMPPROTO:
+    return opt->hdr.len >= 4;
+  }
+  return 1;
+}
+
 static void
 IpcpDecodeConfig(struct fsm *fp, u_char *cp, u_char *end, int mode_type,
                  struct fsm_decode *dec)
@@ -1072,6 +1090,13 @@ IpcpDecodeConfig(struct fsm *fp, u_char *cp, u_char *end, int mode_type,
 
     snprintf(tbuff, sizeof tbuff, " %s[%d]", protoname(opt->hdr.id),
              opt->hdr.len);
+
+    if (!IpcpValidOptionLen(opt)) {
+      log_Printf(LogIPCP, "%s - bad length\n", tbuff);
+      if (mode_type == MODE_REQ)
+        fsm_rej(dec, opt);
+      continue;
+    }
 
     switch (opt->hdr.id) {
     case TY_IPADDR:		/* RFC1332 */
@@ -1107,7 +1132,12 @@ IpcpDecodeConfig(struct fsm *fp, u_char *cp, u_char *end, int mode_type,
       break;
 
     case TY_COMPPROTO:
-      memcpy(&pcomp, opt->data, sizeof pcomp);
+      if (opt->hdr.len < 6) {	/* RFC1172 */
+        memcpy(&pcomp.proto, opt->data, sizeof pcomp.proto);
+        pcomp.slots = DEF_VJ_STATES - 1;
+        pcomp.compcid = 1;
+      } else
+        memcpy(&pcomp, opt->data, sizeof pcomp);
       compproto = (ntohs(pcomp.proto) << 16) + ((int)pcomp.slots << 8) +
                   pcomp.compcid;
       log_Printf(LogIPCP, "%s %s\n", tbuff, vj2asc(compproto));
