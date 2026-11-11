@@ -272,10 +272,12 @@ m_prepend(struct mbuf *bp, const void *ptr, size_t len, u_short extra)
 struct mbuf *
 m_adj(struct mbuf *bp, ssize_t n)
 {
+  struct mbuf *mb;
+
   if (n > 0) {
     while (bp) {
       if ((size_t)n < bp->m_len) {
-        bp->m_len = n;
+        bp->m_len -= n;
         bp->m_offset += n;
         return bp;
       }
@@ -287,11 +289,11 @@ m_adj(struct mbuf *bp, ssize_t n)
       m_freem(bp);
       return NULL;
     }
-    for (; bp; bp = bp->m_next, n -= bp->m_len)
-      if ((size_t)n < bp->m_len) {
-        bp->m_len = n;
-        m_freem(bp->m_next);
-        bp->m_next = NULL;
+    for (mb = bp; mb; n -= mb->m_len, mb = mb->m_next)
+      if ((size_t)n <= mb->m_len) {
+        mb->m_len = n;
+        m_freem(mb->m_next);
+        mb->m_next = NULL;
         break;
       }
   }
