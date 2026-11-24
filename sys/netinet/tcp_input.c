@@ -2735,12 +2735,8 @@ enter_recovery:
 				tp->snd_nxt = th->th_ack;
 				tp->snd_cwnd = maxseg;
 				(void) tcp_output(tp);
-				KASSERT(tp->snd_limited <= 2,
-				    ("%s: tp->snd_limited too big",
-				    __func__));
 				tp->snd_cwnd = tp->snd_ssthresh +
-				     maxseg *
-				     (tp->t_dupacks - tp->snd_limited);
+				    maxseg * tp->t_dupacks;
 				if (SEQ_GT(onxt, tp->snd_nxt))
 					tp->snd_nxt = onxt;
 				goto drop;
