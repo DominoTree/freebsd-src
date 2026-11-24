@@ -1082,7 +1082,7 @@ send:
 			    if_hw_tsomaxsegsize, msb, hw_tls);
 			if (old_len != len)
 				flags &= ~TH_FIN;
-			if (len <= (tp->t_maxseg - optlen)) {
+			if (len <= (tp->t_maxseg - optlen - ipsec_optlen)) {
 				/*
 				 * Must have ran out of mbufs for the copy
 				 * shorten it to no longer need tso. Lets
