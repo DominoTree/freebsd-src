@@ -2798,7 +2798,7 @@ enter_recovery:
 					    ("%s: sent too much: %u>%u",
 					    __func__, sent, maxseg));
 					tp->snd_limited = 2;
-				} else if (sent > 0) {
+				} else if (sent > 0 && tp->snd_limited < 2) {
 					++tp->snd_limited;
 				}
 				tp->snd_cwnd = oldcwnd;
