@@ -191,7 +191,7 @@ listxattr(struct thread *td, struct listxattr_args *args)
 			cnt += pairlen;
 			if (cnt > LINUX_XATTR_LIST_MAX) {
 				error = E2BIG;
-				break;
+				goto out;
 			}
 			/*
 			 * If size is specified as zero, return the current size
@@ -200,7 +200,7 @@ listxattr(struct thread *td, struct listxattr_args *args)
 			if ((args->size > 0 && cnt > args->size) ||
 			    pairlen > sizeof(attrname)) {
 				error = ERANGE;
-				break;
+				goto out;
 			}
 			KASSERT(keylen + 1 <= rs,
 			    ("%s: truncated record", __func__));
@@ -214,7 +214,7 @@ listxattr(struct thread *td, struct listxattr_args *args)
 				sprintf(attrname, "%s.%.*s", prefix, keylen, key);
 				error = copyout(attrname, args->list, pairlen);
 				if (error != 0)
-					break;
+					goto out;
 				args->list += pairlen;
 			}
 			key += keylen;
