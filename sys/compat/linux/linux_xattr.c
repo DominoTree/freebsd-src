@@ -106,13 +106,14 @@ static int
 xattr_to_extattr(const char *uattrname, int *attrnamespace, char *attrname)
 {
 	char uname[LINUX_XATTR_NAME_MAX + 1], *dot;
-	size_t cplen;
 	int error;
 
-	error = copyinstr(uattrname, uname, sizeof(uname), &cplen);
+	error = copyinstr(uattrname, uname, sizeof(uname), NULL);
+	if (error == ENAMETOOLONG)
+		return (ERANGE);
 	if (error != 0)
 		return (error);
-	if (cplen == sizeof(uname))
+	if (uname[0] == '\0')
 		return (ERANGE);
 	dot = strchr(uname, '.');
 	if (dot == NULL)
@@ -197,7 +198,7 @@ listxattr(struct thread *td, struct listxattr_args *args)
 			 * of the list of extended attribute names.
 			 */
 			if ((args->size > 0 && cnt > args->size) ||
-			    pairlen >= sizeof(attrname)) {
+			    pairlen > sizeof(attrname)) {
 				error = ERANGE;
 				break;
 			}
