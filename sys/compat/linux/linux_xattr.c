@@ -142,7 +142,7 @@ listxattr(struct thread *td, struct listxattr_args *args)
 	struct iovec aiov;
 	unsigned char keylen;
 	size_t sz, cnt, rs, prefixlen, pairlen;
-	int attrnamespace, error;
+	int attrnamespace, error, error2;
 
 	if (args->path == NULL) {
 		error = getvnode(td, args->fd,
@@ -163,6 +163,7 @@ listxattr(struct thread *td, struct listxattr_args *args)
 	auio.uio_segflg = UIO_SYSSPACE;
 	auio.uio_td = td;
 	cnt = 0;
+	error = 0;
 	for (attrnamespace = EXTATTR_NAMESPACE_USER;
 	    attrnamespace < nitems(extattr_namespace_names);
 	    attrnamespace++) {
@@ -172,14 +173,15 @@ listxattr(struct thread *td, struct listxattr_args *args)
 		auio.uio_offset = 0;
 
 		if (args->path != NULL)
-			error = kern_extattr_list_path(td, args->path,
+			error2 = kern_extattr_list_path(td, args->path,
 			    attrnamespace, &auio, args->follow, UIO_USERSPACE);
 		else
-			error = kern_extattr_list_fp(td, fp,
+			error2 = kern_extattr_list_fp(td, fp,
 			    attrnamespace, &auio);
+		if (error2 == EPERM || error2 == EACCES)
+			continue;
+		error = error2;
 		rs = sz - auio.uio_resid;
-		if (error == EPERM)
-			break;
 		if (error != 0 || rs == 0)
 			continue;
 		prefix = extattr_namespace_names[attrnamespace];
@@ -227,7 +229,7 @@ out:
 	free(data, M_LINUX);
 	if (fp != NULL)
 		fdrop(fp, td);
-	return (error_to_xattrerror(attrnamespace, error));
+	return (error);
 }
 
 int
