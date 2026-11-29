@@ -1110,6 +1110,7 @@ dbuf_verify(dmu_buf_impl_t *db)
 	dnode_t *dn;
 	dbuf_dirty_record_t *dr;
 	uint32_t txg_prev;
+	boolean_t hole = B_TRUE;
 
 	ASSERT(MUTEX_HELD(&db->db_mtx));
 
@@ -1189,9 +1190,12 @@ dbuf_verify(dmu_buf_impl_t *db)
 			    ((blkptr_t *)db->db_parent->db.db_data +
 			    db->db_blkid % epb));
 		}
+
+		db_lock_type_t dblt = dmu_buf_lock_parent(db, RW_READER, FTAG);
+		hole = BP_IS_HOLE(db->db_blkptr);
+		dmu_buf_unlock_parent(db, dblt, FTAG);
 	}
-	if ((db->db_blkptr == NULL || BP_IS_HOLE(db->db_blkptr)) &&
-	    (db->db_buf == NULL || db->db_buf->b_data) &&
+	if (hole && (db->db_buf == NULL || db->db_buf->b_data) &&
 	    db->db.db_data && db->db_blkid != DMU_BONUS_BLKID &&
 	    db->db_state != DB_FILL && (dn == NULL || !dn->dn_free_txg)) {
 		/*
