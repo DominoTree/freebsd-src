@@ -651,6 +651,32 @@ aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot)
 	return (0);
 }
 
+static int
+aq2_fw_get_fw_health(struct aq_hw *hw, struct aq_hw_fw_health *h)
+{
+	uint32_t mac[2], phy;
+	int err;
+
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_REG, mac, sizeof(mac));
+	if (err == 0)
+		err = aq2_fw_interface_buffer_read(hw,
+		    AQ2_FW_INTERFACE_OUT_PHY_HEALTH_MONITOR_REG, &phy,
+		    sizeof(phy));
+	if (err != 0)
+		return (err);
+
+	h->fw_beat = (mac[0] &
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT) >>
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT_S;
+	h->phy_beat = (phy & AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT) >>
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT_S;
+	h->fault = (mac[0] & AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_FAULT) ?
+	    (mac[1] & AQ2_FW_INTERFACE_OUT_MAC_FAULT_CODE) : 0;
+
+	return (0);
+}
+
 /*
  * F/W event log: a 32-bit timestamp, a 32-bit id with 0x1800 in its low
  * half, a zero half-word, a length byte and the text, word-aligned.  The
@@ -787,5 +813,6 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,
 	.fw_log = aq2_fw_log,
+	.get_fw_health = aq2_fw_get_fw_health,
 	.led_control = NULL,
 };

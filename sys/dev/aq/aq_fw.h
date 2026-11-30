@@ -106,6 +106,9 @@ struct aq_firmware_ops
 	/* Reads the PHY counters, clearing them, and the SNR margins. */
 	int (*get_phy_stats)(struct aq_hw* hw, struct aq_hw_phy_stats* st);
 
+	/* Reads the firmware heartbeats and fault code. */
+	int (*get_fw_health)(struct aq_hw* hw, struct aq_hw_fw_health* h);
+
 	int (*led_control)(struct aq_hw* hw, uint32_t mode);
 };
 

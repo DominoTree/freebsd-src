@@ -179,6 +179,13 @@ struct aq_hw_phy_stats {
 	int16_t snr_margin_min[4];	/* since link up, 0.1 dB */
 };
 
+/* Firmware liveness counters and its own fault code. */
+struct aq_hw_fw_health {
+	uint32_t fw_beat;	/* advances while the firmware runs */
+	uint32_t phy_beat;	/* likewise for the PHY firmware; 0 if none */
+	uint32_t fault;		/* 0 when the firmware reports none */
+};
+
 struct aq_hw {
 	void *aq_dev;
 	device_t dev;
