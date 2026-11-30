@@ -22,6 +22,7 @@
 #include <sys/cdefs.h>
 
 #include <sys/param.h>
+#include <sys/malloc.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
 #include <sys/endian.h>
@@ -639,6 +640,121 @@ aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot)
 	return (0);
 }
 
+struct aq2_fw_log_record {
+	uint8_t reserved;
+	uint8_t size;		/* padded to a dword */
+	uint16_t seq;
+	uint16_t type;
+	uint32_t timestamp;
+	uint8_t len;
+	uint8_t text[];
+} __packed;
+
+static bool
+aq2_fw_log_valid(const struct aq2_fw_log_record *r, uint32_t left)
+{
+	uint32_t i;
+	uint8_t c;
+
+	if (r->type != 0x1800 || r->len == 0 || r->size > left ||
+	    r->size != roundup2(sizeof(*r) + r->len, 4))
+		return (false);
+	for (i = 0; i < r->len; i++) {
+		c = r->text[i];
+		if ((c < 0x20 || c > 0x7e) && c != '\n')
+			return (false);
+	}
+	return (true);
+}
+
+static void
+aq2_fw_log_emit(const struct aq2_fw_log_record *r, aq_fw_log_emit_t *emit,
+    void *arg)
+{
+	char text[128];
+	uint32_t i, n;
+
+	n = snprintf(text, sizeof(text), "%u ", r->timestamp);
+	for (i = 0; i < r->len && n + i < sizeof(text) - 1; i++) {
+		if (r->text[i] == '\n')
+			break;
+		text[n + i] = r->text[i];
+	}
+	text[n + i] = '\0';
+	emit(arg, text);
+}
+
+static int
+aq2_fw_log(struct aq_hw *hw, enum aq_fw_log_mode mode,
+    aq_fw_log_emit_t *emit, void *arg)
+{
+	const uint32_t size = AQ2_FW_INTERFACE_OUT_TRACE_RING_SIZE;
+	const struct aq2_fw_log_record *r;
+	uint16_t offsets[AQ2_FW_INTERFACE_OUT_TRACE_RING_SIZE /
+	    (sizeof(*r) + 1)];
+	uint8_t *ring;
+	uint32_t sync, end, off, count;
+	uint16_t age;
+	int err;
+
+	/* Odd while a record is being written; take the finished ones. */
+	sync = AQ_READ_REG(hw, AQ2_FW_INTERFACE_OUT_TRACE_REG) & ~1;
+	err = aq_hw_err_from_flags(hw);
+	if (err != 0)
+		return (err);
+	if (emit == NULL) {
+		if (mode == AQ_FW_LOG_NEW)
+			hw->fw_log_sync = sync;
+		return (0);
+	}
+	if (mode == AQ_FW_LOG_NEW && sync == hw->fw_log_sync)
+		return (0);
+	ring = malloc(size, M_DEVBUF, M_NOWAIT);
+	if (ring == NULL)
+		return (ENOMEM);
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_TRACE_RING_REG, (uint32_t *)ring, size);
+	if (err != 0)
+		goto out;
+	end = AQ_READ_REG(hw, AQ2_FW_INTERFACE_OUT_TRACE_REG);
+	err = aq_hw_err_from_flags(hw);
+	if (err != 0)
+		goto out;
+
+	/* The writer increments sync twice per record, starting at seq 0. */
+	count = nitems(offsets);
+	if (mode == AQ_FW_LOG_NEW)
+		count = MIN(count, (sync - hw->fw_log_sync) / 2);
+	memset(offsets, 0xff, sizeof(offsets));
+	for (off = 0; off + sizeof(*r) <= size;) {
+		r = (const void *)(ring + off);
+		if (!aq2_fw_log_valid(r, size - off)) {
+			off += 4;
+			continue;
+		}
+		age = (uint16_t)(sync / 2 - 1 - r->seq);
+		if (age < count)
+			offsets[age] = off;
+		off += r->size;
+	}
+	while (count != 0) {
+		off = offsets[--count];
+		if (off == UINT16_MAX)
+			continue;
+		/* Skip a record the writer has since reused. */
+		if (end != sync && AQ_READ_REG(hw,
+		    AQ2_FW_INTERFACE_OUT_TRACE_RING_REG + off) !=
+		    *(const uint32_t *)(ring + off))
+			continue;
+		aq2_fw_log_emit((const void *)(ring + off), emit, arg);
+	}
+	if (mode == AQ_FW_LOG_NEW)
+		hw->fw_log_sync = sync;
+out:
+	free(ring, M_DEVBUF);
+	return (err);
+}
+
 const struct aq_firmware_ops aq2_fw_ops = {
 	.reset = aq2_fw_reset,
 	.set_mode = aq2_fw_set_mode,
@@ -653,5 +769,6 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.phy_reset = NULL,	/* A2 clears thermal shutdown on its own reset */
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,
+	.fw_log = aq2_fw_log,
 	.led_control = NULL,
 };
