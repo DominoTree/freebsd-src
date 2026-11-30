@@ -223,6 +223,10 @@ struct aq_hw {
 	/* Atlantic 2: firmware banner already announced for this attach. */
 	bool fw_announced;
 
+	/* Firmware event log cursor. */
+	uint32_t fw_log_sync;	/* Atlantic 2 writer counter */
+	uint32_t fw_log_off;	/* Atlantic 1 head address */
+
 	/* Serialises the F/W MPI control register and mailbox. */
 	struct mtx fw_mtx;
 };
