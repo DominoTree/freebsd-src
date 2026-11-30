@@ -1051,6 +1051,57 @@ aq_fw2x_get_phy_hot_warning(struct aq_hw* hw, bool* hot)
 	return (0);
 }
 
+static void
+aq_fw2x_trace_link(struct aq_hw* hw, int lvl)
+{
+	static const struct { uint16_t mmd, reg; } regs[] = {
+		{ AQ_PHY_MMD_AN, 0xc810 }, { AQ_PHY_MMD_AN, 0xc800 },
+		{ AQ_PHY_MMD_AN, 0xcc00 }, { AQ_PHY_MMD_AN, 0xcc01 },
+		{ AQ_PHY_MMD_GLOBAL, 0xcc00 }, { AQ_PHY_MMD_GLOBAL, 0xcc01 },
+		{ AQ_PHY_MMD_GLOBAL, 0xcc02 }, { AQ_MDIO_MMD_PMAPMD, 0xe800 },
+		{ AQ_PHY_MMD_AN, 0xe830 },
+		{ AQ_PHY_MMD_AN, 0x0013 }, { AQ_PHY_MMD_AN, 0x0021 },
+		{ AQ_PHY_MMD_AN, 0xe820 },
+		{ AQ_PHY_MMD_AN, 0x003c }, { AQ_PHY_MMD_AN, 0x003d },
+		{ AQ_PHY_MMD_PCS, 0x0001 }, { AQ_PHY_MMD_PCS, 0xec00 },
+	};
+	uint64_t ctrl, state;
+	uint16_t v[nitems(regs)];
+	u_int i, st;
+
+	if (!aq_trace_on(hw, lvl, dbg_fw))
+		return;
+
+	mtx_lock(&hw->fw_mtx);
+	ctrl = get_mpi_ctrl(hw);
+	state = get_mpi_state(hw);
+	aq_fw2x_phy_id_probe(hw);
+	/* No PHY answers on a cage; one all-ones word says so. */
+	for (i = 0; i < nitems(regs); i++) {
+		if (aq_fw2x_phy_read(hw, regs[i].mmd, regs[i].reg, &v[i]) != 0)
+			v[i] = 0xffff;
+		if (i == 0 && v[0] == 0xffff)
+			break;
+	}
+	mtx_unlock(&hw->fw_mtx);
+
+	aq_trace_base(hw, lvl, dbg_fw, "fw2x> link ctrl %#llx state %#llx "
+	    "caps %#llx", (unsigned long long)ctrl, (unsigned long long)state,
+	    (unsigned long long)hw->fw_caps);
+	if (v[0] == 0xffff)
+		return;
+	st = (v[0] >> 9) & 0x1f;
+	aq_trace_base(hw, lvl, dbg_fw, "phy> %s, an-rate %u, an-st %04x, "
+	    "an-alarm %04x %04x, glb-alarm %04x %04x %04x, pma-rx %04x, "
+	    "attempts %u",
+	    st < nitems(aq_fw2x_an_state) ? aq_fw2x_an_state[st] : "?",
+	    (v[1] >> 1) & 7, v[0], v[2], v[3], v[4], v[5], v[6], v[7],
+	    v[8] >> 12);
+	aq_trace_base(hw, lvl, dbg_fw, "phy> lp base %04x 10g %04x vendor "
+	    "%04x, eee adv %04x lp %04x, pcs-st %04x, pcs-alarm %04x",
+	    v[9], v[10], v[11], v[12], v[13], v[14], v[15]);
+}
+
 const struct aq_firmware_ops aq_fw2x_ops =
 {
 	.reset = aq_fw2x_reset,
@@ -1067,6 +1118,7 @@ const struct aq_firmware_ops aq_fw2x_ops =
 	.phy_reset = aq_fw2x_phy_reset,
 	.thermal_arm = aq_fw2x_thermal_arm,
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,
+	.trace_link = aq_fw2x_trace_link,
 	.fw_log = aq_fw2x_fw_log,
 	.get_phy_stats = aq_fw2x_get_phy_stats,
 	.get_fw_health = aq_fw2x_get_fw_health,
