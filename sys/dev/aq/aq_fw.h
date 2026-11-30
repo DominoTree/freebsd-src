@@ -102,12 +102,18 @@ struct aq_firmware_ops
 	/* Advertise EEE at all supported rates or none; ENOTSUP without EEE. */
 	int (*eee_set)(struct aq_hw* hw, bool enable);
 
+	/* Traces the link words behind the debug sysctls at this level. */
+	void (*trace_link)(struct aq_hw* hw, int lvl);
+
 	/* Walks the firmware event log; NULL emit only moves the cursor. */
 	int (*fw_log)(struct aq_hw* hw, enum aq_fw_log_mode mode,
 	    aq_fw_log_emit_t *emit, void *arg);
 
 	/* Reads the PHY counters, clearing them, and the SNR margins. */
 	int (*get_phy_stats)(struct aq_hw* hw, struct aq_hw_phy_stats* st);
+
+	/* Reads the firmware heartbeats and fault code. */
+	int (*get_fw_health)(struct aq_hw* hw, struct aq_hw_fw_health* h);
 
 	int (*led_control)(struct aq_hw* hw, uint32_t mode);
 };
@@ -122,6 +128,8 @@ extern const struct aq_firmware_ops aq2_fw_ops;
 
 int aq_fw_reset(struct aq_hw* hw);
 int aq_fw_ops_init(struct aq_hw* hw);
+void aq_fw_announce(struct aq_hw* hw);
+void aq_fw_announce_phy(struct aq_hw* hw);
 int aq2_fw_reboot(struct aq_hw* hw);
 
 #endif // AQ_FW_H

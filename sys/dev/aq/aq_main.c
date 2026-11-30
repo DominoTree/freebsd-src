@@ -1422,6 +1422,32 @@ aq_sysctl_print_ring_ptr(SYSCTL_HANDLER_ARGS)
 }
 
 static int
+aq_sysctl_fw_version(SYSCTL_HANDLER_ARGS)
+{
+	struct aq_dev   *softc = arg1;
+	struct aq_hw    *hw = &softc->hw;
+	struct sbuf     sb;
+	char            buf[64];
+
+	sbuf_new(&sb, buf, sizeof(buf), SBUF_FIXEDLEN);
+	sbuf_printf(&sb, "%u.%u.%u", hw->fw_version.major_version,
+	    hw->fw_version.minor_version, hw->fw_version.build_number);
+	if (hw->fw_mac_version.raw != 0)
+		sbuf_printf(&sb, ", MAC %u.%u.%u",
+		    hw->fw_mac_version.major_version,
+		    hw->fw_mac_version.minor_version,
+		    hw->fw_mac_version.build_number);
+	if (hw->fw_phy_version.raw != 0)
+		sbuf_printf(&sb, ", PHY %u.%u.%u",
+		    hw->fw_phy_version.major_version,
+		    hw->fw_phy_version.minor_version,
+		    hw->fw_phy_version.build_number);
+	sbuf_finish(&sb);
+
+	return (sysctl_handle_string(oidp, buf, 0, req));
+}
+
+static int
 aq_sysctl_temperature(SYSCTL_HANDLER_ARGS)
 {
 	struct aq_dev   *softc = arg1;
@@ -1510,6 +1536,10 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 	    CTLFLAG_RW, &softc->dbg_categories, 0,
 	    "Trace category mask: init=1 config=2 tx=4 rx=8 intr=16 fw=32 "
 	    "fwlog=64");
+
+	SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "fw_version",
+	    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, softc, 0,
+	    aq_sysctl_fw_version, "A", "Firmware version");
 
 	/* ENOTSUP means no sensor; other errors may just be a cold PHY. */
 	if (softc->hw.fw_ops != NULL && softc->hw.fw_ops->get_temp != NULL &&

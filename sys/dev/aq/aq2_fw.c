@@ -85,11 +85,23 @@ aq2_fw_interface_buffer_read(struct aq_hw *hw, uint32_t reg0, uint32_t *data0,
 	return (0);
 }
 
+/* Repack a version word into fw_version's major.minor.build layout. */
+static uint32_t
+aq2_fw_version_raw(uint32_t v)
+{
+	return ((((v & AQ2_FW_INTERFACE_OUT_VERSION_MAJOR) >>
+	    AQ2_FW_INTERFACE_OUT_VERSION_MAJOR_S) << 24) |
+	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MINOR) >>
+	    AQ2_FW_INTERFACE_OUT_VERSION_MINOR_S) << 16) |
+	    ((v & AQ2_FW_INTERFACE_OUT_VERSION_BUILD) >>
+	    AQ2_FW_INTERFACE_OUT_VERSION_BUILD_S));
+}
+
 /* Boot the A2 firmware and select the A2 firmware ops. */
 int
 aq2_fw_reboot(struct aq_hw *hw)
 {
-	uint32_t v, filter_caps[3];
+	uint32_t v, ver[2], filter_caps[3];
 	int timo, err;
 	const char *iface;
 
@@ -136,18 +148,12 @@ aq2_fw_reboot(struct aq_hw *hw)
 		return (ENXIO);
 	}
 
-	/* Repack into fw_version's major.minor.build layout. */
 	err = aq2_fw_interface_buffer_read(hw,
-	    AQ2_FW_INTERFACE_OUT_VERSION_BUNDLE_REG, &v, sizeof(v));
+	    AQ2_FW_INTERFACE_OUT_VERSION_BUNDLE_REG, ver, sizeof(ver));
 	if (err != 0)
 		return (err);
-	hw->fw_version.raw =
-	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MAJOR) >>
-		AQ2_FW_INTERFACE_OUT_VERSION_MAJOR_S) << 24) |
-	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MINOR) >>
-		AQ2_FW_INTERFACE_OUT_VERSION_MINOR_S) << 16) |
-	    ((v & AQ2_FW_INTERFACE_OUT_VERSION_BUILD) >>
-		AQ2_FW_INTERFACE_OUT_VERSION_BUILD_S);
+	hw->fw_version.raw = aq2_fw_version_raw(ver[0]);
+	hw->fw_mac_version.raw = aq2_fw_version_raw(ver[1]);
 
 	err = aq2_fw_interface_buffer_read(hw,
 	    AQ2_FW_INTERFACE_OUT_VERSION_IFACE_REG, &v, sizeof(v));
@@ -165,12 +171,9 @@ aq2_fw_reboot(struct aq_hw *hw)
 		iface = "unknown";
 		break;
 	}
-	if (!hw->fw_announced || bootverbose) {
-		device_printf(hw->dev, "Atlantic 2 %s, firmware %u.%u.%u\n",
-		    iface, hw->fw_version.major_version,
-		    hw->fw_version.minor_version, hw->fw_version.build_number);
-		hw->fw_announced = true;
-	}
+	hw->chip_family = "Atlantic 2";
+	hw->chip_rev = iface;
+	aq_fw_announce(hw);
 
 	/* Base row added to every action-resolver-table index. */
 	err = aq2_fw_interface_buffer_read(hw,
@@ -440,12 +443,21 @@ aq2_fw_get_link_info(struct aq_hw *hw, struct aq_hw_link_info *info)
 {
 	uint32_t v;
 
+	/* The PHY version appears once the PHY has booted. */
+	if (hw->fw_phy_version.raw == 0 &&
+	    aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_VERSION_PHY_REG, &v, sizeof(v)) == 0 &&
+	    v != 0)
+		hw->fw_phy_version.raw = aq2_fw_version_raw(v);
+
 	v = AQ_READ_REG(hw, AQ2_FW_INTERFACE_OUT_LINK_STATUS_REG);
 
 	info->full_duplex =
 	    (v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_DUPLEX) != 0;
 	info->eee = (v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_EEE) != 0;
 	info->state = v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_STATE;
+	info->has_state = true;
+	info->state_name = NULL;
 
 	return (0);
 }
@@ -712,6 +724,32 @@ aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot)
 	return (0);
 }
 
+static int
+aq2_fw_get_fw_health(struct aq_hw *hw, struct aq_hw_fw_health *h)
+{
+	uint32_t mac[2], phy;
+	int err;
+
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_REG, mac, sizeof(mac));
+	if (err == 0)
+		err = aq2_fw_interface_buffer_read(hw,
+		    AQ2_FW_INTERFACE_OUT_PHY_HEALTH_MONITOR_REG, &phy,
+		    sizeof(phy));
+	if (err != 0)
+		return (err);
+
+	h->fw_beat = (mac[0] &
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT) >>
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT_S;
+	h->phy_beat = (phy & AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT) >>
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT_S;
+	h->fault = (mac[0] & AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_FAULT) ?
+	    (mac[1] & AQ2_FW_INTERFACE_OUT_MAC_FAULT_CODE) : 0;
+
+	return (0);
+}
+
 /*
  * F/W event log: a 32-bit timestamp, a 32-bit id with 0x1800 in its low
  * half, a zero half-word, a length byte and the text, word-aligned.  The
@@ -827,6 +865,34 @@ out:
 	return (err);
 }
 
+static void
+aq2_fw_trace_link(struct aq_hw *hw, int lvl)
+{
+	uint32_t opts, st, caps, lkp, mac[2], phy[2];
+
+	if (!aq_trace_on(hw, lvl, dbg_fw))
+		return;
+
+	opts = AQ_READ_REG(hw, AQ2_FW_INTERFACE_IN_LINK_OPTIONS_REG);
+	if (aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_LINK_STATUS_REG, &st, sizeof(st)) != 0 ||
+	    aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_DEVICE_LINK_CAPS_REG, &caps,
+	    sizeof(caps)) != 0 ||
+	    aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_LKP_LINK_CAPS_REG, &lkp, sizeof(lkp)) != 0 ||
+	    aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_REG, mac,
+	    sizeof(mac)) != 0 ||
+	    aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_PHY_HEALTH_MONITOR_REG, phy, sizeof(phy)) != 0)
+		return;
+
+	aq_trace_base(hw, lvl, dbg_fw, "aq2> link opts %08x st %08x caps %08x "
+	    "lkp %08x mac %08x %08x phy %08x %08x", opts, st, caps, lkp,
+	    mac[0], mac[1], phy[0], phy[1]);
+}
+
 const struct aq_firmware_ops aq2_fw_ops = {
 	.reset = aq2_fw_reset,
 	.set_mode = aq2_fw_set_mode,
@@ -842,6 +908,8 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,
 	.eee_set = aq2_fw_eee_set,
+	.trace_link = aq2_fw_trace_link,
 	.fw_log = aq2_fw_log,
+	.get_fw_health = aq2_fw_get_fw_health,
 	.led_control = NULL,
 };

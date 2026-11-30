@@ -166,6 +166,8 @@ struct aq_hw_fc_info {
 struct aq_hw_link_info {
 	bool full_duplex;
 	bool eee;
+	bool has_state;		/* state below is meaningful */
+	const char *state_name;	/* NULL prints state as a number */
 	uint8_t state;
 };
 
@@ -178,6 +180,13 @@ struct aq_hw_phy_stats {
 	uint32_t ldpc_corrected[4];	/* by decode iterations needed */
 	int16_t snr_margin[4];		/* per pair, 0.1 dB */
 	int16_t snr_margin_min[4];	/* since link up, 0.1 dB */
+};
+
+/* Firmware liveness counters and its own fault code. */
+struct aq_hw_fw_health {
+	uint32_t fw_beat;	/* advances while the firmware runs */
+	uint32_t phy_beat;	/* likewise for the PHY firmware; 0 if none */
+	uint32_t fault;		/* 0 when the firmware reports none */
 };
 
 struct aq_hw {
@@ -205,8 +214,13 @@ struct aq_hw {
 	/* Interrupt Moderation value. */
 	int itr;
 
-	/* Firmware-related stuff. */
+	/* Firmware-related stuff; the banner names come from the family. */
+	const char *chip_family;
+	const char *chip_rev;
 	struct aq_hw_fw_version fw_version;
+	/* Atlantic 2: the MAC and PHY components of the bundle. */
+	struct aq_hw_fw_version fw_mac_version;
+	struct aq_hw_fw_version fw_phy_version;
 	const struct aq_firmware_ops* fw_ops;
 	bool rbl_enabled;
 	bool fast_start_enabled;
@@ -236,8 +250,9 @@ struct aq_hw {
 	/* Atlantic 2: the previous firmware statistics sample. */
 	uint32_t aq2_stats_last[32];
 
-	/* Atlantic 2: firmware banner already announced for this attach. */
+	/* Firmware and PHY banners already announced for this attach. */
 	bool fw_announced;
+	bool phy_announced;
 
 	/* Firmware event log cursor. */
 	uint32_t fw_log_sync;

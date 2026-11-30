@@ -3,7 +3,7 @@
 .\"
 .\" SPDX-License-Identifier: BSD-2-Clause
 .\"
-.Dd September 13, 2026
+.Dd November 29, 2026
 .Dt AQ 4
 .Os
 .Sh NAME
@@ -87,6 +87,10 @@ where
 is the interface number.
 Each is present only when the adapter's firmware supports it.
 .Bl -tag -width indent
+.It Va fw_version
+The firmware version; Atlantic 2 adapters also list the MAC and PHY
+component versions the firmware bundles, the PHY one once the PHY has
+booted.
 .It Va temperature
 The PHY die temperature.
 .It Va fw_link_up
@@ -159,8 +163,10 @@ The following variables tune the driver's own tracing:
 Trace verbosity: 0 disables tracing, 3 reports errors, 4 adds warnings,
 5 adds traces and 6 adds detail.
 The default is 3.
-At 5 with fwlog set each new firmware event log record is logged as it
-appears.
+At 5 each link transition also logs the firmware and PHY link words, and
+with fwlog set each new firmware event log record is logged as it appears;
+at 6 the link words and firmware heartbeats are logged on every status
+poll.
 .It Va debug_categories
 Bit mask selecting the traced categories: init 1, config 2, tx 4, rx 8,
 intr 16, fw 32 and fwlog 64.

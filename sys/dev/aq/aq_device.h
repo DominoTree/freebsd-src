@@ -141,6 +141,12 @@ struct aq_dev {
 	bool              phy_stats_ok;		/* the PHY counters answer */
 	uint64_t          phy_counters[8];	/* crc8, good, errored, ldpc */
 	struct aq_hw_phy_stats phy_stats;	/* latest margins */
+	struct aq_beat {
+		uint32_t  last;		/* value at the previous poll */
+		int       still;	/* polls without a change */
+		bool      stalled;	/* stall already reported */
+	}                 beat[2];		/* firmware, PHY firmware */
+	bool              beat_seeded;
 	bool              init_failed;		/* aq_hw_init() left the hw down */
 	int               init_retries;
 	bool              reset_pending;	/* a re-init is already queued */
