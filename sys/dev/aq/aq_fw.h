@@ -99,6 +99,9 @@ struct aq_firmware_ops
 	/* Reports the PHY high-temperature shutdown threshold (millidegrees C). */
 	int (*get_thermal_limit)(struct aq_hw* hw, int* limit_mc);
 
+	/* Traces the link words behind the debug sysctls at this level. */
+	void (*trace_link)(struct aq_hw* hw, int lvl);
+
 	/* Walks the firmware event log; NULL emit only moves the cursor. */
 	int (*fw_log)(struct aq_hw* hw, enum aq_fw_log_mode mode,
 	    aq_fw_log_emit_t *emit, void *arg);
