@@ -393,6 +393,8 @@ aq_link_report_up(struct aq_dev *aq_dev, uint32_t link_speed,
 	struct aq_hw *hw = &aq_dev->hw;
 	struct aq_hw_link_info info;
 
+	if (hw->fw_ops->trace_link != NULL)
+		hw->fw_ops->trace_link(hw, lvl_trace);
 	if (hw->fw_ops->get_link_info != NULL &&
 	    hw->fw_ops->get_link_info(hw, &info) == 0) {
 		device_printf(aq_dev->dev, "link UP: speed=%u, %s-duplex, "
@@ -420,6 +422,9 @@ aq_link_report_down(struct aq_dev *aq_dev)
 	char detail[192], fwtext[96];
 	int temp_mc;
 	uint16_t fault;
+
+	if (hw->fw_ops->trace_link != NULL)
+		hw->fw_ops->trace_link(hw, lvl_trace);
 
 	sbuf_new(&sb, detail, sizeof(detail), SBUF_FIXEDLEN);
 
@@ -538,6 +543,8 @@ aq_if_update_admin_status(if_ctx_t ctx)
 		return;
 	}
 
+	if (hw->fw_ops->trace_link != NULL)
+		hw->fw_ops->trace_link(hw, lvl_detail);
 	aq_fw_log_poll(aq_dev);
 	aq_fw_health_poll(aq_dev);
 	if (hw->fw_ops->get_phy_fault != NULL)
