@@ -279,6 +279,7 @@ aq_fw_health_poll(struct aq_dev *aq_dev)
 	if (aq_hw_err_from_flags(hw) != 0)
 		return;
 	if (err == 0) {
+		aq_fw_announce_phy(hw);
 		trace_detail(hw, dbg_fw,
 		    "health> fw beat %u, phy beat %u, fault %#x",
 		    h.beat[0], h.beat[1], h.fault);
