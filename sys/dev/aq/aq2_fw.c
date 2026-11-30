@@ -397,6 +397,8 @@ aq2_fw_get_link_info(struct aq_hw *hw, struct aq_hw_link_info *info)
 	    (v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_DUPLEX) != 0;
 	info->eee = (v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_EEE) != 0;
 	info->state = v & AQ2_FW_INTERFACE_OUT_LINK_STATUS_STATE;
+	info->has_state = true;
+	info->state_name = NULL;
 
 	return (0);
 }

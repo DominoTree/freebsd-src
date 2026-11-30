@@ -989,17 +989,81 @@ out:
 	return (err);
 }
 
+/* 7.C810.D:9 connection state. */
+static const char *aq_fw2x_an_state[] = {
+	"inactive", "cable-diag", "autoneg", "training", "connected", "fail",
+	"test", "loopback", "low-power", "wol", "calibrating", "disconnected",
+};
+
+#define AQ_PHY_AN_VENDOR_STATUS	0xc800	/* 7.C800.0 full duplex */
+#define AQ_PHY_AN_CONN_STATE	0xc810	/* 7.C810.D:9 state */
+#define AQ_PHY_GEN_STATUS_REG	0xc830	/* 1E.C830 */
+#define AQ_PHY_HOT_WARNING	(1 << 12)	/* 1E.C830.C, not latched */
+
+/* Negotiated EEE comes from the F/W state word, the rest from the PHY. */
+static int
+aq_fw2x_get_link_info(struct aq_hw* hw, struct aq_hw_link_info* info)
+{
+	uint64_t state;
+	uint16_t conn, vs;
+	bool phy;
+
+	mtx_lock(&hw->fw_mtx);
+	state = get_mpi_state(hw);
+	aq_fw2x_phy_id_probe(hw);
+	phy = aq_fw2x_phy_read(hw, AQ_PHY_MMD_AN, AQ_PHY_AN_CONN_STATE,
+	    &conn) == 0 && conn != 0xffff &&
+	    aq_fw2x_phy_read(hw, AQ_PHY_MMD_AN, AQ_PHY_AN_VENDOR_STATUS,
+	    &vs) == 0;
+	mtx_unlock(&hw->fw_mtx);
+
+	info->eee = (state & FW2X_EEE_MASK) != 0;
+	info->full_duplex = !phy || (vs & 1) != 0;
+	info->has_state = phy;
+	info->state = phy ? (conn >> 9) & 0x1f : 0;
+	info->state_name = phy && info->state < nitems(aq_fw2x_an_state) ?
+	    aq_fw2x_an_state[info->state] : "?";
+
+	return (0);
+}
+
+static int
+aq_fw2x_get_phy_hot_warning(struct aq_hw* hw, bool* hot)
+{
+	uint16_t v;
+	int err;
+
+	if ((hw->fw_caps & FW2X_CAP_TEMPERATURE) == 0)
+		return (ENOTSUP);
+
+	mtx_lock(&hw->fw_mtx);
+	aq_fw2x_phy_id_probe(hw);
+	err = aq_fw2x_phy_read(hw, AQ_PHY_MMD_GLOBAL, AQ_PHY_GEN_STATUS_REG,
+	    &v);
+	mtx_unlock(&hw->fw_mtx);
+
+	if (err != 0)
+		return (err);
+	if (v == 0xffff)
+		return (ENXIO);
+	*hot = (v & AQ_PHY_HOT_WARNING) != 0;
+
+	return (0);
+}
+
 const struct aq_firmware_ops aq_fw2x_ops =
 {
 	.reset = aq_fw2x_reset,
 
 	.set_mode = aq_fw2x_set_mode,
 	.get_mode = aq_fw2x_get_mode,
+	.get_link_info = aq_fw2x_get_link_info,
 
 	.get_mac_addr = aq_fw2x_get_mac_addr,
 	.get_stats = aq_fw2x_get_stats,
 	.get_temp = aq_fw2x_get_temp,
 	.get_phy_fault = aq_fw2x_get_phy_fault,
+	.get_phy_hot_warning = aq_fw2x_get_phy_hot_warning,
 	.phy_reset = aq_fw2x_phy_reset,
 	.thermal_arm = aq_fw2x_thermal_arm,
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,

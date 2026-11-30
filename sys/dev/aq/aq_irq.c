@@ -424,8 +424,12 @@ aq_link_report_down(struct aq_dev *aq_dev)
 	    hw->fw_ops->get_fw_health(hw, &health) == 0 && health.fault != 0)
 		sbuf_printf(&sb, ", F/W fault %#x", health.fault);
 	if (hw->fw_ops->get_link_info != NULL &&
-	    hw->fw_ops->get_link_info(hw, &info) == 0)
-		sbuf_printf(&sb, ", F/W link state %u", info.state);
+	    hw->fw_ops->get_link_info(hw, &info) == 0 && info.has_state) {
+		if (info.state_name != NULL)
+			sbuf_printf(&sb, ", PHY %s", info.state_name);
+		else
+			sbuf_printf(&sb, ", F/W link state %u", info.state);
+	}
 	if (hw->fw_ops->get_temp != NULL &&
 	    hw->fw_ops->get_temp(hw, &temp_mc) == 0)
 		sbuf_printf(&sb, ", temp %d C", temp_mc / 1000);
