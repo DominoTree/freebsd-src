@@ -1459,6 +1459,28 @@ aq_sysctl_fw_link_counter(SYSCTL_HANDLER_ARGS)
 }
 
 static void
+aq_fw_log_sbuf(void *arg, const char *text)
+{
+	sbuf_printf(arg, "%s\n", text);
+}
+
+static int
+aq_sysctl_fw_log(SYSCTL_HANDLER_ARGS)
+{
+	struct aq_dev *softc = arg1;
+	struct sbuf sb;
+	int error;
+
+	sbuf_new_for_sysctl(&sb, NULL, 1024, req);
+	error = softc->hw.fw_ops->fw_log(&softc->hw, AQ_FW_LOG_ALL,
+	    aq_fw_log_sbuf, &sb);
+	if (error == 0)
+		error = sbuf_finish(&sb);
+	sbuf_delete(&sb);
+	return (error);
+}
+
+static void
 aq_add_stats_sysctls(struct aq_dev *softc)
 {
 	device_t                dev = softc->dev;
@@ -1485,7 +1507,8 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 	    "Trace verbosity: 0=off, 3=err, 4=+warn, 5=+trace, 6=+detail");
 	SYSCTL_ADD_U32(ctx, child, OID_AUTO, "debug_categories",
 	    CTLFLAG_RW, &softc->dbg_categories, 0,
-	    "Trace category mask: init=1 config=2 tx=4 rx=8 intr=16 fw=32");
+	    "Trace category mask: init=1 config=2 tx=4 rx=8 intr=16 fw=32 "
+	    "fwlog=64");
 
 	/* ENOTSUP means no sensor; other errors may just be a cold PHY. */
 	if (softc->hw.fw_ops != NULL && softc->hw.fw_ops->get_temp != NULL &&
@@ -1516,6 +1539,14 @@ aq_add_stats_sysctls(struct aq_dev *softc)
 		    "enabled", CTLFLAG_RWTUN, &softc->hw.eee_enabled, 0,
 		    "Advertise Energy-Efficient Ethernet");
 	}
+
+	/* ENXIO means this firmware publishes no event log. */
+	if (softc->hw.fw_ops != NULL && softc->hw.fw_ops->fw_log != NULL &&
+	    softc->hw.fw_ops->fw_log(&softc->hw, AQ_FW_LOG_TAIL, NULL,
+	    NULL) == 0)
+		SYSCTL_ADD_PROC(ctx, child, OID_AUTO, "fw_log",
+		    CTLTYPE_STRING | CTLFLAG_RD | CTLFLAG_MPSAFE, softc, 0,
+		    aq_sysctl_fw_log, "A", "Firmware event log, oldest first");
 
 	/* Only some firmware interface versions count link transitions. */
 	if (softc->hw.fw_ops != NULL &&

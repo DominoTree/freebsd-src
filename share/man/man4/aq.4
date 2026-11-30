@@ -95,6 +95,12 @@ The number of link up transitions counted by the firmware.
 The number of link down transitions counted by the firmware.
 Comparing this against the transitions logged by the driver
 distinguishes a single link event from a flapping link.
+.It Va fw_log
+The firmware's own event log, oldest record first: each PHY connect and
+disconnect, advertisement change, autonegotiation restart and rate change
+it handled, as far back as its ring holds.
+The firmware's record of the disconnect is also appended to the driver's
+link down message.
 .El
 .Pp
 The following variable controls the PHY thermal shutdown.
@@ -137,9 +143,11 @@ The following variables tune the driver's own tracing:
 Trace verbosity: 0 disables tracing, 3 reports errors, 4 adds warnings,
 5 adds traces and 6 adds detail.
 The default is 3.
+At 5 with fwlog set each new firmware event log record is logged as it
+appears.
 .It Va debug_categories
 Bit mask selecting the traced categories: init 1, config 2, tx 4, rx 8,
-intr 16 and fw 32.
+intr 16, fw 32 and fwlog 64.
 All categories are enabled by default.
 .El
 .Sh SEE ALSO

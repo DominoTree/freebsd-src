@@ -22,6 +22,7 @@
 #include <sys/cdefs.h>
 
 #include <sys/param.h>
+#include <sys/malloc.h>
 #include <sys/systm.h>
 #include <sys/errno.h>
 #include <sys/endian.h>
@@ -209,6 +210,7 @@ aq2_fw_reset(struct aq_hw *hw)
 	uint32_t v;
 	int err;
 
+	hw->fw_log_sync = hw->fw_log_off = hw->fw_log_ts = 0;
 	memset(hw->aq2_stats_last, 0, sizeof(hw->aq2_stats_last));
 	AQ_WRITE_REG_BIT(hw, AQ2_FW_INTERFACE_IN_LINK_CONTROL_REG,
 	    AQ2_FW_INTERFACE_IN_LINK_CONTROL_MODE, 0,
@@ -710,6 +712,121 @@ aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot)
 	return (0);
 }
 
+/*
+ * F/W event log: a 32-bit timestamp, a 32-bit id with 0x1800 in its low
+ * half, a zero half-word, a length byte and the text, word-aligned.  The
+ * F/W restarts at the ring's start when a lap fills, so the newest lap runs
+ * from 0 to the first invalid record and an older lap may follow it.
+ */
+static bool
+aq2_fw_log_record(const uint8_t *ring, uint32_t size, uint32_t off,
+    uint32_t *ts, uint32_t *len)
+{
+	uint32_t id, i;
+	uint8_t c;
+
+	if (off + 11 > size)
+		return (false);
+	memcpy(ts, ring + off, sizeof(*ts));
+	memcpy(&id, ring + off + 4, sizeof(id));
+	*len = ring[off + 10];
+	if ((id & 0xffff) != 0x1800 || ring[off + 8] != 0 ||
+	    ring[off + 9] != 0 || *len == 0 || off + 11 + *len > size)
+		return (false);
+	for (i = 0; i < *len; i++) {
+		c = ring[off + 11 + i];
+		if ((c < 0x20 || c > 0x7e) && c != '\n')
+			return (false);
+	}
+	return (true);
+}
+
+#define AQ2_FW_LOG_NEXT(off, len)	(((off) + 11 + (len) + 3) & ~3)
+
+static void
+aq2_fw_log_emit(const uint8_t *ring, uint32_t off, uint32_t len,
+    uint32_t ts, aq_fw_log_emit_t *emit, void *arg)
+{
+	char text[128];
+	uint32_t i, n;
+
+	/* Lead with the F/W timestamp, as the Atlantic 1 records do. */
+	n = snprintf(text, sizeof(text), "%u ", ts);
+	for (i = 0; i < len && n + i < sizeof(text) - 1; i++) {
+		if (ring[off + 11 + i] == '\n')
+			break;
+		text[n + i] = ring[off + 11 + i];
+	}
+	text[n + i] = '\0';
+	emit(arg, text);
+}
+
+static int
+aq2_fw_log(struct aq_hw *hw, enum aq_fw_log_mode mode,
+    aq_fw_log_emit_t *emit, void *arg)
+{
+	const uint32_t size = AQ2_FW_INTERFACE_OUT_TRACE_RING_SIZE;
+	uint8_t *ring;
+	uint32_t sync, ts, len, off, front, last_ts;
+	int err;
+
+	sync = AQ_READ_REG(hw, AQ2_FW_INTERFACE_OUT_TRACE_REG);
+	if (mode == AQ_FW_LOG_NEW && sync == hw->fw_log_sync)
+		return (0);
+	ring = malloc(size, M_DEVBUF, M_NOWAIT);
+	if (ring == NULL)
+		return (ENOMEM);
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_TRACE_RING_REG, (uint32_t *)ring, size);
+	if (err != 0)
+		goto out;
+
+	front = last_ts = 0;
+	for (off = 0; aq2_fw_log_record(ring, size, off, &ts, &len);
+	    off = AQ2_FW_LOG_NEXT(off, len)) {
+		last_ts = ts;
+		front = AQ2_FW_LOG_NEXT(off, len);
+	}
+
+	switch (mode) {
+	case AQ_FW_LOG_ALL:
+	case AQ_FW_LOG_TAIL:
+		if (emit == NULL)
+			break;
+		for (off = front; off + 11 <= size; off += 4)
+			if (aq2_fw_log_record(ring, size, off, &ts, &len))
+				break;
+		for (; off + 11 <= size &&
+		    aq2_fw_log_record(ring, size, off, &ts, &len);
+		    off = AQ2_FW_LOG_NEXT(off, len))
+			aq2_fw_log_emit(ring, off, len, ts, emit, arg);
+		for (off = 0; off < front; off = AQ2_FW_LOG_NEXT(off, len)) {
+			aq2_fw_log_record(ring, size, off, &ts, &len);
+			aq2_fw_log_emit(ring, off, len, ts, emit, arg);
+		}
+		break;
+	case AQ_FW_LOG_NEW:
+		hw->fw_log_sync = sync;
+		/* A cursor outside the newest lap starts it over. */
+		off = hw->fw_log_off;
+		if (off >= front ||
+		    !aq2_fw_log_record(ring, size, off, &ts, &len) ||
+		    ts <= hw->fw_log_ts)
+			off = 0;
+		for (; off < front; off = AQ2_FW_LOG_NEXT(off, len)) {
+			aq2_fw_log_record(ring, size, off, &ts, &len);
+			if (ts > hw->fw_log_ts && emit != NULL)
+				aq2_fw_log_emit(ring, off, len, ts, emit, arg);
+		}
+		hw->fw_log_off = front;
+		hw->fw_log_ts = last_ts;
+		break;
+	}
+out:
+	free(ring, M_DEVBUF);
+	return (err);
+}
+
 const struct aq_firmware_ops aq2_fw_ops = {
 	.reset = aq2_fw_reset,
 	.set_mode = aq2_fw_set_mode,
@@ -725,5 +842,6 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,
 	.eee_set = aq2_fw_eee_set,
+	.fw_log = aq2_fw_log,
 	.led_control = NULL,
 };

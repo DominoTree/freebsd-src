@@ -228,6 +228,38 @@ aq_eee_apply(struct aq_dev *aq_dev)
 		    enable ? "advertised" : "withdrawn");
 }
 
+static void
+aq_fw_log_print(void *arg, const char *text)
+{
+	device_printf(arg, "fw: %s\n", text);
+}
+
+/* Forward new F/W log records while the fwlog trace is on. */
+static void
+aq_fw_log_poll(struct aq_dev *aq_dev)
+{
+	struct aq_hw *hw = &aq_dev->hw;
+	bool live;
+
+	if (hw->fw_ops->fw_log == NULL)
+		return;
+	live = aq_trace_on(hw, lvl_trace, dbg_fwlog);
+	if (live && !aq_dev->fw_log_live)
+		hw->fw_ops->fw_log(hw, AQ_FW_LOG_NEW, NULL, NULL);
+	aq_dev->fw_log_live = live;
+	if (live)
+		hw->fw_ops->fw_log(hw, AQ_FW_LOG_NEW, aq_fw_log_print,
+		    aq_dev->dev);
+}
+
+/* Keep the newest record naming a disconnect. */
+static void
+aq_fw_log_disconnect(void *arg, const char *text)
+{
+	if (strstr(text, "DISCONNECTED") != NULL)
+		strlcpy(arg, text, 96);
+}
+
 /* Recover after cooldown: A1 needs a PHY reset then re-init, A2 re-inits alone. */
 static void
 aq_thermal_poll(struct aq_dev *aq_dev)
@@ -335,7 +367,7 @@ aq_link_report_down(struct aq_dev *aq_dev)
 	struct aq_hw *hw = &aq_dev->hw;
 	struct aq_hw_link_info info;
 	struct sbuf sb;
-	char detail[96];
+	char detail[192], fwtext[96];
 	int temp_mc;
 	uint16_t fault;
 
@@ -350,6 +382,12 @@ aq_link_report_down(struct aq_dev *aq_dev)
 	if (hw->fw_ops->get_temp != NULL &&
 	    hw->fw_ops->get_temp(hw, &temp_mc) == 0)
 		sbuf_printf(&sb, ", temp %d C", temp_mc / 1000);
+	fwtext[0] = '\0';
+	if (hw->fw_ops->fw_log != NULL &&
+	    hw->fw_ops->fw_log(hw, AQ_FW_LOG_TAIL, aq_fw_log_disconnect,
+	    fwtext) == 0 &&
+	    fwtext[0] != '\0')
+		sbuf_printf(&sb, ", fw: %s", fwtext);
 
 	if (sbuf_finish(&sb) != 0)
 		device_printf(aq_dev->dev, "link DOWN\n");
@@ -443,6 +481,7 @@ aq_if_update_admin_status(if_ctx_t ctx)
 		return;
 	}
 
+	aq_fw_log_poll(aq_dev);
 	aq_eee_apply(aq_dev);
 	if (hw->fw_ops->get_phy_fault != NULL)
 		aq_thermal_poll(aq_dev);

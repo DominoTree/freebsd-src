@@ -58,6 +58,13 @@ enum aq_fw_link_fc
 #define aq_fw_speed_auto \
     (aq_fw_10M | aq_fw_100M | aq_fw_1G | aq_fw_2G5 | aq_fw_5G | aq_fw_10G)
 
+enum aq_fw_log_mode {
+	AQ_FW_LOG_ALL,		/* the whole ring, oldest record first */
+	AQ_FW_LOG_NEW,		/* records since the cursor, which advances */
+	AQ_FW_LOG_TAIL,		/* the newest records, at least the last KB */
+};
+typedef void aq_fw_log_emit_t(void *arg, const char *text);
+
 struct aq_firmware_ops
 {
 	int (*reset)(struct aq_hw* hw);
@@ -94,6 +101,10 @@ struct aq_firmware_ops
 
 	/* Advertise EEE at all supported rates or none; ENOTSUP without EEE. */
 	int (*eee_set)(struct aq_hw* hw, bool enable);
+
+	/* Walks the firmware event log; NULL emit only moves the cursor. */
+	int (*fw_log)(struct aq_hw* hw, enum aq_fw_log_mode mode,
+	    aq_fw_log_emit_t *emit, void *arg);
 
 	int (*led_control)(struct aq_hw* hw, uint32_t mode);
 };
