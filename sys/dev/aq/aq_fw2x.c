@@ -519,6 +519,29 @@ aq_fw2x_get_phy_fault(struct aq_hw* hw, uint16_t* fault)
 	return (0);
 }
 
+/* The firmware bumps transaction_id as it runs; error is its own code. */
+static int
+aq_fw2x_get_fw_health(struct aq_hw* hw, struct aq_hw_fw_health* h)
+{
+	uint32_t hdr[3];
+	int err;
+
+	mtx_lock(&hw->fw_mtx);
+	err = aq_hw_fw_downld_dwords(hw, hw->mbox_addr, hdr, nitems(hdr));
+	mtx_unlock(&hw->fw_mtx);
+
+	if (err != 0)
+		return (err);
+
+	h->beat[0] = hdr[1];
+	h->beat[1] = 0;
+	h->ready[0] = true;
+	h->ready[1] = false;
+	h->fault = hdr[2];
+
+	return (0);
+}
+
 /* PHY MDIO access: MMD register read/write via the MAC's MDIO controller. */
 #define AQ_MDIO_IFACE(n)	(0x280 + (((n) - 1) * 4))
 #define AQ_MDIO_BUSY		0x80000000u	/* iface2 bit 31 */
@@ -986,6 +1009,7 @@ const struct aq_firmware_ops aq_fw2x_ops =
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,
 	.fw_log = aq_fw2x_fw_log,
 	.get_phy_stats = aq_fw2x_get_phy_stats,
+	.get_fw_health = aq_fw2x_get_fw_health,
 
 	.led_control = aq_fw2x_led_control,
 };

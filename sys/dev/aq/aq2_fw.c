@@ -640,6 +640,38 @@ aq2_fw_get_phy_hot_warning(struct aq_hw *hw, bool *hot)
 	return (0);
 }
 
+static int
+aq2_fw_get_fw_health(struct aq_hw *hw, struct aq_hw_fw_health *h)
+{
+	uint32_t mac[2], phy;
+	int err;
+
+	err = aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_REG, mac, sizeof(mac));
+	if (err == 0)
+		err = aq2_fw_interface_buffer_read(hw,
+		    AQ2_FW_INTERFACE_OUT_PHY_HEALTH_MONITOR_REG, &phy,
+		    sizeof(phy));
+	if (err == 0)
+		err = aq_hw_err_from_flags(hw);
+	if (err != 0)
+		return (err);
+
+	h->ready[0] = (mac[0] &
+	    AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_READY) != 0;
+	h->ready[1] = (phy &
+	    AQ2_FW_INTERFACE_OUT_PHY_HEALTH_MONITOR_READY) != 0;
+	h->beat[0] = (mac[0] &
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT) >>
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT_S;
+	h->beat[1] = (phy & AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT) >>
+	    AQ2_FW_INTERFACE_OUT_HEALTH_MONITOR_HEART_BEAT_S;
+	h->fault = (mac[0] & AQ2_FW_INTERFACE_OUT_MAC_HEALTH_MONITOR_FAULT) ?
+	    (mac[1] & AQ2_FW_INTERFACE_OUT_MAC_FAULT_CODE) : 0;
+
+	return (0);
+}
+
 struct aq2_fw_log_record {
 	uint8_t reserved;
 	uint8_t size;		/* padded to a dword */
@@ -770,5 +802,6 @@ const struct aq_firmware_ops aq2_fw_ops = {
 	.thermal_arm = aq2_fw_thermal_arm,
 	.get_thermal_limit = aq2_fw_get_thermal_limit,
 	.fw_log = aq2_fw_log,
+	.get_fw_health = aq2_fw_get_fw_health,
 	.led_control = NULL,
 };
