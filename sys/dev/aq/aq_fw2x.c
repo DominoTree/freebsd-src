@@ -241,6 +241,7 @@ static int
 aq_fw2x_reset(struct aq_hw* hw)
 {
 	struct aq_fw2x_capabilities caps = {0};
+	hw->fw_log_off = 0;
 	AQ_DBG_ENTER();
 	mtx_lock(&hw->fw_mtx);
 	int err = aq_hw_fw_downld_dwords(hw,
@@ -718,6 +719,170 @@ aq_fw2x_led_control(struct aq_hw* hw, uint32_t onoff)
 	return (err);
 }
 
+/*
+ * F/W event log.  Register 0x320 publishes the end of an 8 KB ring in the
+ * uP's address space; a control block of {tail, head, tail, size:used,
+ * flags, base} precedes the ring, the tails at the base until the first
+ * wrap.  Text records have a length in 16-bit words, a 0x80 tag and
+ * newline-terminated text.  Binary records have other tags.
+ */
+#define FW2X_MPI_LOG_END_ADDR	0x320
+#define FW2X_LOG_UP_BASE	0x80000000U	/* uP view of MIF offset 0 */
+#define FW2X_LOG_SIZE		0x2000U
+#define FW2X_LOG_CTL_WORDS	6
+#define FW2X_LOG_WINDOW		1024		/* the newest records */
+
+struct aq_fw2x_log {
+	uint32_t base, end, head; /* uP addresses */
+	uint32_t used;
+};
+
+static int
+aq_fw2x_log_locate(struct aq_hw* hw, struct aq_fw2x_log* log)
+{
+	uint32_t ctl[FW2X_LOG_CTL_WORDS], end, tail;
+	int err;
+
+	end = AQ_READ_REG(hw, FW2X_MPI_LOG_END_ADDR);
+	if ((end & 3) != 0 ||
+	    end < FW2X_LOG_UP_BASE + FW2X_LOG_SIZE + sizeof(ctl))
+		return (ENXIO);
+	log->base = end - FW2X_LOG_SIZE;
+	log->end = end;
+	mtx_lock(&hw->fw_mtx);
+	err = aq_hw_fw_downld_dwords(hw,
+	    (log->base & ~FW2X_LOG_UP_BASE) - sizeof(ctl), ctl, nitems(ctl));
+	mtx_unlock(&hw->fw_mtx);
+	if (err != 0)
+		return (err);
+	log->head = ctl[1];
+	tail = ctl[2];
+	if (ctl[5] != log->base || (ctl[3] >> 16) != FW2X_LOG_SIZE ||
+	    log->head < log->base || log->head >= end || tail < log->base ||
+	    tail >= end || ((log->head | tail) & 1) != 0)
+		return (ENXIO);
+	log->used = (log->head - tail) % FW2X_LOG_SIZE;
+	if (log->used == 0 && (ctl[3] & 0xffff) == FW2X_LOG_SIZE)
+		log->used = FW2X_LOG_SIZE;
+	return (0);
+}
+
+/* Ring bytes [off, off + n) into buf, wrapping at the end. */
+static int
+aq_fw2x_log_read(struct aq_hw* hw, const struct aq_fw2x_log* log,
+    uint32_t off, uint32_t n, uint8_t *buf)
+{
+	uint32_t first;
+	int err;
+
+	KASSERT(((off | n) & 3) == 0, ("%s: unaligned read", __func__));
+	off %= FW2X_LOG_SIZE;
+	first = MIN(n, FW2X_LOG_SIZE - off);
+	mtx_lock(&hw->fw_mtx);
+	err = aq_hw_fw_downld_dwords(hw,
+	    (log->base & ~FW2X_LOG_UP_BASE) + off, (uint32_t *)buf, first / 4);
+	if (err == 0 && first < n)
+		err = aq_hw_fw_downld_dwords(hw, log->base & ~FW2X_LOG_UP_BASE,
+		    (uint32_t *)(buf + first), (n - first) / 4);
+	mtx_unlock(&hw->fw_mtx);
+	return (err);
+}
+
+static bool
+aq_fw2x_log_record(const uint8_t *record, uint32_t size, uint32_t *len)
+{
+	uint32_t i;
+	uint8_t c;
+	bool nl;
+
+	if (size < 4 || record[1] != 0x80 || record[0] == 0)
+		return (false);
+	*len = record[0] * 2;
+	if (2 + *len > size)
+		return (false);
+	nl = false;
+	for (i = 0; i < *len && !nl; i++) {
+		c = record[2 + i];
+		if (c == '\n')
+			nl = true;
+		else if ((c < 0x20 && c != '\t' && c != '\r') || c > 0x7e)
+			return (false);
+	}
+	return (nl);
+}
+
+static void
+aq_fw2x_log_emit(const uint8_t *data, uint32_t len, aq_fw_log_emit_t *emit,
+    void *arg)
+{
+	char text[128];
+	uint32_t i;
+	uint8_t c;
+
+	for (i = 0; i < len && i < sizeof(text) - 1; i++) {
+		c = data[i];
+		if (c == '\n' || c == '\0')
+			break;
+		text[i] = c < 0x20 ? ' ' : c;
+	}
+	text[i] = '\0';
+	emit(arg, text);
+}
+
+static int
+aq_fw2x_fw_log(struct aq_hw* hw, enum aq_fw_log_mode mode,
+    aq_fw_log_emit_t *emit, void *arg)
+{
+	struct aq_fw2x_log log;
+	uint8_t *ring;
+	uint32_t used, start, off, head, size, len;
+	int err;
+
+	err = aq_fw2x_log_locate(hw, &log);
+	if (err != 0)
+		return (err);
+	used = log.used;
+	if (mode == AQ_FW_LOG_TAIL)
+		used = MIN(used, FW2X_LOG_WINDOW);
+	else if (mode == AQ_FW_LOG_NEW && hw->fw_log_off >= log.base &&
+	    hw->fw_log_off < log.end)
+		used = MIN(used, (log.head - hw->fw_log_off) % FW2X_LOG_SIZE);
+	if (emit == NULL || used == 0) {
+		if (mode == AQ_FW_LOG_NEW)
+			hw->fw_log_off = log.head;
+		return (0);
+	}
+
+	/* Read whole dwords, but walk only the occupied halfwords. */
+	start = log.head - log.base + FW2X_LOG_SIZE - used;
+	off = start & 3;
+	head = off + used;
+	size = roundup2(head, 4);
+	ring = malloc(size, M_DEVBUF, M_NOWAIT);
+	if (ring == NULL)
+		return (ENOMEM);
+	err = aq_fw2x_log_read(hw, &log, start - off, MIN(size, FW2X_LOG_SIZE),
+	    ring);
+	if (err != 0)
+		goto out;
+	/* A full lap can start and end in the same dword. */
+	if (size > FW2X_LOG_SIZE)
+		memcpy(ring + FW2X_LOG_SIZE, ring, size - FW2X_LOG_SIZE);
+
+	while (off < head) {
+		if (aq_fw2x_log_record(ring + off, head - off, &len)) {
+			aq_fw2x_log_emit(ring + off + 2, len, emit, arg);
+			off += 2 + len;
+		} else
+			off += 2;
+	}
+	if (mode == AQ_FW_LOG_NEW)
+		hw->fw_log_off = log.head;
+out:
+	free(ring, M_DEVBUF);
+	return (err);
+}
+
 const struct aq_firmware_ops aq_fw2x_ops =
 {
 	.reset = aq_fw2x_reset,
@@ -732,6 +897,7 @@ const struct aq_firmware_ops aq_fw2x_ops =
 	.phy_reset = aq_fw2x_phy_reset,
 	.thermal_arm = aq_fw2x_thermal_arm,
 	.get_thermal_limit = aq_fw2x_get_thermal_limit,
+	.fw_log = aq_fw2x_fw_log,
 
 	.led_control = aq_fw2x_led_control,
 };

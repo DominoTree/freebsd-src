@@ -106,6 +106,7 @@ enum aq_debug_category
 	dbg_rx      = 1 << 3,
 	dbg_intr    = 1 << 4,
 	dbg_fw      = 1 << 5,
+	dbg_fwlog   = 1 << 6,
 };
 
 
@@ -113,10 +114,15 @@ enum aq_debug_category
 
 #define AQ_DBG_LEVEL_DEFAULT		lvl_error
 #define AQ_DBG_CATEGORIES_DEFAULT	(dbg_init | dbg_config | dbg_tx |	\
-					 dbg_rx | dbg_intr | dbg_fw)
+					 dbg_rx | dbg_intr | dbg_fw | dbg_fwlog)
 
 /* NULL until aq_if_attach_pre() wires it up; traces run before that. */
 #define AQ_DBG_SOFTC(_hw)	((struct aq_dev *)(_hw)->aq_dev)
+
+#define aq_trace_on(_hw, _lvl, _cat)					\
+	(AQ_DBG_SOFTC(_hw) != NULL &&					\
+	    AQ_DBG_SOFTC(_hw)->dbg_level >= (_lvl) &&			\
+	    ((_cat) & AQ_DBG_SOFTC(_hw)->dbg_categories))
 
 #define aq_log_base(_hw, _lvl, _fmt, args...) do {			\
 	const struct aq_dev *_sc = AQ_DBG_SOFTC(_hw);			\
