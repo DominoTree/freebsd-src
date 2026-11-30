@@ -119,6 +119,8 @@ extern const struct aq_firmware_ops aq2_fw_ops;
 
 int aq_fw_reset(struct aq_hw* hw);
 int aq_fw_ops_init(struct aq_hw* hw);
+void aq_fw_announce(struct aq_hw* hw);
+void aq_fw_announce_phy(struct aq_hw* hw);
 int aq2_fw_reboot(struct aq_hw* hw);
 
 #endif // AQ_FW_H

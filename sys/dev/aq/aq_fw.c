@@ -39,6 +39,7 @@
 #include <sys/errno.h>
 
 #include "aq_common.h"
+#include <sys/sbuf.h>
 
 #include "aq_hw.h"
 #include "aq_hw_llh.h"
@@ -163,15 +164,54 @@ aq_fw_reset(struct aq_hw* hw)
 	return (ENOTSUP);
 }
 
+/* Once per attach, or on every F/W restart when verbose. */
+void
+aq_fw_announce(struct aq_hw* hw)
+{
+	struct sbuf sb;
+	char buf[80];
+
+	if (hw->fw_announced && !bootverbose)
+		return;
+	hw->fw_announced = true;
+
+	sbuf_new(&sb, buf, sizeof(buf), SBUF_FIXEDLEN);
+	sbuf_printf(&sb, "%s %s, firmware %u.%u.%u", hw->chip_family,
+	    hw->chip_rev, hw->fw_version.major_version,
+	    hw->fw_version.minor_version, hw->fw_version.build_number);
+	if (hw->fw_mac_version.raw != 0)
+		sbuf_printf(&sb, ", MAC %u.%u.%u",
+		    hw->fw_mac_version.major_version,
+		    hw->fw_mac_version.minor_version,
+		    hw->fw_mac_version.build_number);
+	sbuf_finish(&sb);
+	device_printf(hw->dev, "%s\n", buf);
+}
+
+/* The PHY version is learned at the first link transition. */
+void
+aq_fw_announce_phy(struct aq_hw* hw)
+{
+	if (hw->phy_announced || hw->fw_phy_version.raw == 0)
+		return;
+	hw->phy_announced = true;
+	device_printf(hw->dev, "PHY firmware %u.%u.%u\n",
+	    hw->fw_phy_version.major_version,
+	    hw->fw_phy_version.minor_version,
+	    hw->fw_phy_version.build_number);
+}
+
 int
 aq_fw_ops_init(struct aq_hw* hw)
 {
 	if (hw->fw_version.raw == 0)
 		hw->fw_version.raw = AQ_READ_REG(hw, 0x18);
 
-	aq_log(hw, "MAC F/W version is %d.%d.%d",
-	    hw->fw_version.major_version, hw->fw_version.minor_version,
-	    hw->fw_version.build_number);
+	hw->chip_family = "Atlantic 1";
+	hw->chip_rev = IS_CHIP_FEATURE(hw, REVISION_A0) ? "A0" :
+	    IS_CHIP_FEATURE(hw, REVISION_B0) ? "B0" :
+	    IS_CHIP_FEATURE(hw, REVISION_B1) ? "B1" : "?";
+	aq_fw_announce(hw);
 
 	if (hw->fw_version.major_version == 1) {
 		trace(hw, dbg_init, "using F/W ops v1.x");

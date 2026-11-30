@@ -341,6 +341,7 @@ aq_link_report_up(struct aq_dev *aq_dev, uint32_t link_speed,
 
 	if (hw->fw_ops->get_link_info != NULL &&
 	    hw->fw_ops->get_link_info(hw, &info) == 0) {
+		aq_fw_announce_phy(hw);
 		device_printf(aq_dev->dev, "link UP: speed=%u, %s-duplex, "
 		    "flowcontrol %s, EEE %s\n", link_speed,
 		    info.full_duplex ? "full" : "half", aq_fc_string(fc),

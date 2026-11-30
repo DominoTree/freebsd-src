@@ -84,11 +84,23 @@ aq2_fw_interface_buffer_read(struct aq_hw *hw, uint32_t reg0, uint32_t *data0,
 	return (0);
 }
 
+/* Repack a version word into fw_version's major.minor.build layout. */
+static uint32_t
+aq2_fw_version_raw(uint32_t v)
+{
+	return ((((v & AQ2_FW_INTERFACE_OUT_VERSION_MAJOR) >>
+	    AQ2_FW_INTERFACE_OUT_VERSION_MAJOR_S) << 24) |
+	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MINOR) >>
+	    AQ2_FW_INTERFACE_OUT_VERSION_MINOR_S) << 16) |
+	    ((v & AQ2_FW_INTERFACE_OUT_VERSION_BUILD) >>
+	    AQ2_FW_INTERFACE_OUT_VERSION_BUILD_S));
+}
+
 /* Boot the A2 firmware and select the A2 firmware ops. */
 int
 aq2_fw_reboot(struct aq_hw *hw)
 {
-	uint32_t v, filter_caps[3];
+	uint32_t v, ver[2], filter_caps[3];
 	int timo, err;
 	const char *iface;
 
@@ -135,18 +147,12 @@ aq2_fw_reboot(struct aq_hw *hw)
 		return (ENXIO);
 	}
 
-	/* Repack into fw_version's major.minor.build layout. */
 	err = aq2_fw_interface_buffer_read(hw,
-	    AQ2_FW_INTERFACE_OUT_VERSION_BUNDLE_REG, &v, sizeof(v));
+	    AQ2_FW_INTERFACE_OUT_VERSION_BUNDLE_REG, ver, sizeof(ver));
 	if (err != 0)
 		return (err);
-	hw->fw_version.raw =
-	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MAJOR) >>
-		AQ2_FW_INTERFACE_OUT_VERSION_MAJOR_S) << 24) |
-	    (((v & AQ2_FW_INTERFACE_OUT_VERSION_MINOR) >>
-		AQ2_FW_INTERFACE_OUT_VERSION_MINOR_S) << 16) |
-	    ((v & AQ2_FW_INTERFACE_OUT_VERSION_BUILD) >>
-		AQ2_FW_INTERFACE_OUT_VERSION_BUILD_S);
+	hw->fw_version.raw = aq2_fw_version_raw(ver[0]);
+	hw->fw_mac_version.raw = aq2_fw_version_raw(ver[1]);
 
 	err = aq2_fw_interface_buffer_read(hw,
 	    AQ2_FW_INTERFACE_OUT_VERSION_IFACE_REG, &v, sizeof(v));
@@ -164,12 +170,9 @@ aq2_fw_reboot(struct aq_hw *hw)
 		iface = "unknown";
 		break;
 	}
-	if (!hw->fw_announced || bootverbose) {
-		device_printf(hw->dev, "Atlantic 2 %s, firmware %u.%u.%u\n",
-		    iface, hw->fw_version.major_version,
-		    hw->fw_version.minor_version, hw->fw_version.build_number);
-		hw->fw_announced = true;
-	}
+	hw->chip_family = "Atlantic 2";
+	hw->chip_rev = iface;
+	aq_fw_announce(hw);
 
 	/* Base row added to every action-resolver-table index. */
 	err = aq2_fw_interface_buffer_read(hw,
@@ -380,6 +383,13 @@ static int
 aq2_fw_get_link_info(struct aq_hw *hw, struct aq_hw_link_info *info)
 {
 	uint32_t v;
+
+	/* The PHY version appears once the PHY has booted. */
+	if (hw->fw_phy_version.raw == 0 &&
+	    aq2_fw_interface_buffer_read(hw,
+	    AQ2_FW_INTERFACE_OUT_VERSION_PHY_REG, &v, sizeof(v)) == 0 &&
+	    v != 0)
+		hw->fw_phy_version.raw = aq2_fw_version_raw(v);
 
 	v = AQ_READ_REG(hw, AQ2_FW_INTERFACE_OUT_LINK_STATUS_REG);
 
