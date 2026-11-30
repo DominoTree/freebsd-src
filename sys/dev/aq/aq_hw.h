@@ -165,6 +165,8 @@ struct aq_hw_fc_info {
 struct aq_hw_link_info {
 	bool full_duplex;
 	bool eee;
+	bool has_state;		/* state below is meaningful */
+	const char *state_name;	/* NULL prints state as a number */
 	uint8_t state;
 };
 
