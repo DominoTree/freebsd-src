@@ -261,6 +261,53 @@ aq_phy_stats_poll(struct aq_dev *aq_dev)
 		aq_dev->phy_stats = st;
 }
 
+/* The beats tick once a second; report a stall once, and its end. */
+#define AQ_BEAT_STALL_POLLS	5
+
+static void
+aq_fw_health_poll(struct aq_dev *aq_dev)
+{
+	static const char *const who[2] = { "firmware", "PHY firmware" };
+	struct aq_hw *hw = &aq_dev->hw;
+	struct aq_hw_fw_health h;
+	struct aq_beat *b;
+	int err, i;
+
+	if (hw->fw_ops->get_fw_health == NULL || aq_dev->reset_pending)
+		return;
+	err = hw->fw_ops->get_fw_health(hw, &h);
+	if (aq_hw_err_from_flags(hw) != 0)
+		return;
+	if (err == 0) {
+		trace_detail(hw, dbg_fw,
+		    "health> fw beat %u, phy beat %u, fault %#x",
+		    h.beat[0], h.beat[1], h.fault);
+	}
+
+	for (i = 0; i < 2; i++) {
+		b = &aq_dev->beat[i];
+		if (err == 0 && !h.ready[i])
+			continue;
+		if (err == 0 && (!b->seeded || h.beat[i] != b->last)) {
+			b->seeded = true;
+			b->last = h.beat[i];
+			b->still = 0;
+			if (b->stalled) {
+				b->stalled = false;
+				device_printf(aq_dev->dev,
+				    "%s heartbeat resumed\n", who[i]);
+			}
+			continue;
+		}
+		if (b->seeded && !b->stalled &&
+		    ++b->still == AQ_BEAT_STALL_POLLS) {
+			b->stalled = true;
+			device_printf(aq_dev->dev, "%s heartbeat stalled\n",
+			    who[i]);
+		}
+	}
+}
+
 /* Recover after cooldown: A1 needs a PHY reset then re-init, A2 re-inits alone. */
 static void
 aq_thermal_poll(struct aq_dev *aq_dev)
@@ -367,6 +414,7 @@ aq_link_report_down(struct aq_dev *aq_dev)
 {
 	struct aq_hw *hw = &aq_dev->hw;
 	struct aq_hw_link_info info;
+	struct aq_hw_fw_health health;
 	struct sbuf sb;
 	char detail[192], fwtext[96];
 	int temp_mc;
@@ -377,6 +425,9 @@ aq_link_report_down(struct aq_dev *aq_dev)
 	if (hw->fw_ops->get_phy_fault != NULL &&
 	    hw->fw_ops->get_phy_fault(hw, &fault) == 0 && fault != 0)
 		sbuf_printf(&sb, ", PHY fault 0x%04x", fault);
+	if (hw->fw_ops->get_fw_health != NULL &&
+	    hw->fw_ops->get_fw_health(hw, &health) == 0 && health.fault != 0)
+		sbuf_printf(&sb, ", F/W fault %#x", health.fault);
 	if (hw->fw_ops->get_link_info != NULL &&
 	    hw->fw_ops->get_link_info(hw, &info) == 0)
 		sbuf_printf(&sb, ", F/W link state %u", info.state);
@@ -483,6 +534,7 @@ aq_if_update_admin_status(if_ctx_t ctx)
 	}
 
 	aq_fw_log_poll(aq_dev);
+	aq_fw_health_poll(aq_dev);
 	if (hw->fw_ops->get_phy_fault != NULL)
 		aq_thermal_poll(aq_dev);
 
