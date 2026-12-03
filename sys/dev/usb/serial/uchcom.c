@@ -168,10 +168,12 @@ SYSCTL_INT(_hw_usb_uchcom, OID_AUTO, debug, CTLFLAG_RWTUN,
 
 #define	TYPE_CH343		1
 
+#define	UCHCOM_N_RD		6	/* bulk-in transfers */
+
 enum {
 	UCHCOM_BULK_DT_WR,
 	UCHCOM_BULK_DT_RD,
-	UCHCOM_N_TRANSFER,
+	UCHCOM_N_TRANSFER = UCHCOM_BULK_DT_RD + UCHCOM_N_RD,
 };
 
 struct uchcom_softc {
@@ -191,6 +193,7 @@ struct uchcom_softc {
 	uint8_t sc_chiptype;		/* type of chip */
 	uint8_t sc_ctrl_iface_no;
 	uint8_t sc_iface_index;
+	bool	sc_packet_rd;		/* read one packet per transfer */
 };
 
 static const STRUCT_USB_HOST_ID uchcom_devs[] = {
@@ -235,7 +238,7 @@ static usb_callback_t uchcom_intr_callback;
 static usb_callback_t uchcom_write_callback;
 static usb_callback_t uchcom_read_callback;
 
-static const struct usb_config uchcom_config_data[UCHCOM_N_TRANSFER] = {
+static const struct usb_config uchcom_config_data[] = {
 	[UCHCOM_BULK_DT_WR] = {
 		.type = UE_BULK,
 		.endpoint = UE_ADDR_ANY,
@@ -254,6 +257,8 @@ static const struct usb_config uchcom_config_data[UCHCOM_N_TRANSFER] = {
 		.callback = &uchcom_read_callback,
 	},
 };
+_Static_assert(nitems(uchcom_config_data) == UCHCOM_BULK_DT_RD + 1,
+    "bulk-in must be the last transfer");
 
 static const struct usb_config uchcom_intr_config_data[1] = {
 	[0] = {
@@ -310,9 +315,12 @@ uchcom_attach(device_t dev)
 {
 	struct uchcom_softc *sc = device_get_softc(dev);
 	struct usb_attach_arg *uaa = device_get_ivars(dev);
+	struct usb_config config[UCHCOM_N_TRANSFER];
 	struct usb_interface *iface;
 	struct usb_interface_descriptor *id;
 	int error;
+	int i;
+	int n;
 
 	DPRINTFN(11, "\n");
 
@@ -325,10 +333,12 @@ uchcom_attach(device_t dev)
 	switch (uaa->info.idProduct) {
 	case USB_PRODUCT_WCH2_CH341SER:
 		device_printf(dev, "CH340 detected\n");
+		sc->sc_packet_rd = true;
 		break;
 	case USB_PRODUCT_WCH2_CH341SER_2:
 	case USB_PRODUCT_WCH2_CH341SER_3:
 		device_printf(dev, "CH341 detected\n");
+		sc->sc_packet_rd = true;
 		break;
 	case USB_PRODUCT_WCH2_CH343SER:
 		device_printf(dev, "CH343 detected\n");
@@ -361,9 +371,17 @@ uchcom_attach(device_t dev)
 	}
 
 	/* Setup all transfers. */
+	for (i = 0; i < UCHCOM_N_TRANSFER; i++)
+		config[i] = uchcom_config_data[MIN(i, UCHCOM_BULK_DT_RD)];
+	n = UCHCOM_BULK_DT_RD + 1;
+	if (sc->sc_packet_rd) {
+		/* No short packet after a full one: read a packet at a time. */
+		for (i = UCHCOM_BULK_DT_RD; i < UCHCOM_N_TRANSFER; i++)
+			config[i].bufsize = 0;
+		n = UCHCOM_N_TRANSFER;
+	}
 	error = usbd_transfer_setup(uaa->device, &sc->sc_iface_index,
-	    sc->sc_xfer, uchcom_config_data, UCHCOM_N_TRANSFER, sc,
-	    &sc->sc_mtx);
+	    sc->sc_xfer, config, n, sc, &sc->sc_mtx);
 	if (error) {
 		device_printf(dev, "could not allocate all pipes\n");
 		goto detach;
@@ -779,24 +797,28 @@ static void
 uchcom_start_read(struct ucom_softc *ucom)
 {
 	struct uchcom_softc *sc = ucom->sc_parent;
+	int i;
 
 	/* start interrupt endpoint */
 	usbd_transfer_start(sc->sc_intr_xfer);
 
 	/* start read endpoint */
-	usbd_transfer_start(sc->sc_xfer[UCHCOM_BULK_DT_RD]);
+	for (i = 0; i < UCHCOM_N_RD; i++)
+		usbd_transfer_start(sc->sc_xfer[UCHCOM_BULK_DT_RD + i]);
 }
 
 static void
 uchcom_stop_read(struct ucom_softc *ucom)
 {
 	struct uchcom_softc *sc = ucom->sc_parent;
+	int i;
 
 	/* stop interrupt endpoint */
 	usbd_transfer_stop(sc->sc_intr_xfer);
 
 	/* stop read endpoint */
-	usbd_transfer_stop(sc->sc_xfer[UCHCOM_BULK_DT_RD]);
+	for (i = 0; i < UCHCOM_N_RD; i++)
+		usbd_transfer_stop(sc->sc_xfer[UCHCOM_BULK_DT_RD + i]);
 }
 
 static void
@@ -915,6 +937,10 @@ tr_setup:
 		break;
 
 	default:			/* Error */
+		if (error == USB_ERR_TIMEOUT) {
+			/* queued behind a read whose endpoint was reset */
+			goto tr_setup;
+		}
 		if (error != USB_ERR_CANCELLED) {
 			/* try to clear stall first */
 			usbd_xfer_set_stall(xfer);
