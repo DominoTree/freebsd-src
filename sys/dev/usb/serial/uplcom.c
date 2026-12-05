@@ -176,6 +176,7 @@ struct uplcom_softc {
 	uint8_t	sc_ctrl_iface_no;
 	uint8_t	sc_data_iface_no;
 	uint8_t	sc_iface_index[2];
+	bool	sc_alt_divisor;		/* TA and TB */
 	bool	sc_no_divisor;		/* UQ_UPLCOM_NO_DIVISOR */
 };
 
@@ -444,6 +445,10 @@ uplcom_attach(device_t dev)
 		err = usbd_do_request(sc->sc_udev, NULL, &req, buf);
 		if (err)
 			sc->sc_chiptype = TYPE_PL2303HXN;
+		else if (UGETW(dd->bcdUSB) == 0x0200 &&
+		    (UGETW(dd->bcdDevice) == 0x0300 ||
+		    UGETW(dd->bcdDevice) == 0x0500))
+			sc->sc_alt_divisor = true;
 	}
 
 	if (usb_test_quirk(uaa, UQ_UPLCOM_NO_DIVISOR))
@@ -863,6 +868,47 @@ uplcom_encode_baud_rate_divisor(uint8_t *buf, unsigned baud)
 
 	return baud;
 }
+
+static unsigned
+uplcom_encode_baud_rate_divisor_alt(uint8_t *buf, unsigned baud)
+{
+	unsigned baseline, mantissa, exponent;
+
+	/*
+	 * The TA and TB use:
+	 *   baudrate = baseline / (mantissa * 2^exponent)
+	 * where
+	 *   mantissa = buf[10:0]
+	 *   exponent = buf[15:13 16]
+	 */
+	if (baud == 0)
+		baud = 1;
+	baseline = 12000000 * 32;
+	mantissa = baseline / baud;
+	if (mantissa == 0)
+		mantissa = 1;
+	exponent = 0;
+	while (mantissa >= 2048) {
+		if (exponent < 15) {
+			mantissa >>= 1;
+			exponent++;
+		} else {
+			mantissa = 2047;
+			break;
+		}
+	}
+
+	buf[3] = 0x80;
+	buf[2] = exponent & 0x01;
+	buf[1] = (exponent & ~0x01) << 4 | mantissa >> 8;
+	buf[0] = mantissa & 0xff;
+
+	baud = (baseline / mantissa) >> exponent;
+	DPRINTF("real baud rate will be %u\n", baud);
+
+	return (baud);
+}
+
 static void
 uplcom_cfg_param(struct ucom_softc *ucom, struct termios *t)
 {
@@ -880,6 +926,9 @@ uplcom_cfg_param(struct ucom_softc *ucom, struct termios *t)
 	if ((t->c_ospeed & 0x80000000) || uplcom_baud_supported(t->c_ospeed) ||
 	    sc->sc_chiptype == TYPE_PL2303HXN || sc->sc_no_divisor)
 		USETDW(ls.dwDTERate, t->c_ospeed);
+	else if (sc->sc_alt_divisor)
+		t->c_ospeed = uplcom_encode_baud_rate_divisor_alt(
+		    (uint8_t *)&ls.dwDTERate, t->c_ospeed);
 	else
 		t->c_ospeed = uplcom_encode_baud_rate_divisor((uint8_t*)&ls.dwDTERate, t->c_ospeed);
 
