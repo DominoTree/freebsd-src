@@ -29,6 +29,7 @@
  */
 
 #include <sys/param.h>
+#include <sys/hash.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/mman.h>
@@ -52,14 +53,7 @@
 
 static MALLOC_DEFINE(M_HWT_OWNERHASH, "hwt_ohash", "Hardware Trace");
 
-/*
- * Hash function.  Discard the lower 2 bits of the pointer since
- * these are always zero for our uses.  The hash multiplier is
- * round((2^LONG_BIT) * ((sqrt(5)-1)/2)).
- */
-
-#define	_HWT_HM	11400714819323198486u	/* hash multiplier */
-#define	HWT_HASH_PTR(P, M)	((((unsigned long) (P) >> 2) * _HWT_HM) & (M))
+#define	HWT_HASH_PTR(P, M)	hashptr_fib((P), flsl(M))
 
 static struct mtx hwt_ownerhash_mtx;
 static u_long hwt_ownerhashmask;
