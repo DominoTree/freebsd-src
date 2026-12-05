@@ -27,7 +27,7 @@
 .\" ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 .\" POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd January 7, 2021
+.Dd December 5, 2026
 .Dt UPLCOM 4
 .Os
 .Sh NAME
@@ -59,6 +59,14 @@ The device is accessed through the
 .Xr ucom 4
 driver which makes it behave like a
 .Xr tty 4 .
+.Pp
+Some adapters that report as a PL-2303HXD ignore baud rate divisors, so
+every rate outside the chip's standard set fails on them.
+Setting the
+.Dv UQ_UPLCOM_NO_DIVISOR
+quirk for such an adapter, see
+.Xr usb_quirk 4 ,
+makes the driver send it the rate itself.
 .Sh HARDWARE
 The
 .Nm
@@ -213,7 +221,8 @@ corresponding callout initial-state and lock-state devices
 .Sh SEE ALSO
 .Xr tty 4 ,
 .Xr ucom 4 ,
-.Xr usb 4
+.Xr usb 4 ,
+.Xr usb_quirk 4
 .Sh HISTORY
 The
 .Nm
