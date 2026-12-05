@@ -48,6 +48,7 @@
 #include <sys/param.h>
 #include <sys/proc.h>
 #include <sys/kernel.h>
+#include <sys/hash.h>
 #include <sys/ktr.h>
 #include <sys/lock.h>
 #include <sys/malloc.h>
@@ -64,7 +65,7 @@ static MALLOC_DEFINE(M_MTXPOOL, "mtx_pool", "mutex pool");
 struct mtxpool_header {
 	int		mtxpool_size;
 	int		mtxpool_mask;
-	int		mtxpool_shift;
+	int		mtxpool_bits;
 	int		mtxpool_next __aligned(CACHE_LINE_SIZE);
 };
 
@@ -75,18 +76,10 @@ struct mtx_pool {
 
 #define mtx_pool_size	mtx_pool_header.mtxpool_size
 #define mtx_pool_mask	mtx_pool_header.mtxpool_mask
-#define mtx_pool_shift	mtx_pool_header.mtxpool_shift
+#define mtx_pool_bits	mtx_pool_header.mtxpool_bits
 #define mtx_pool_next	mtx_pool_header.mtxpool_next
 
 struct mtx_pool __read_mostly *mtxpool_sleep;
-
-#if UINTPTR_MAX == UINT64_MAX	/* 64 bits */
-# define POINTER_BITS		64
-# define HASH_MULTIPLIER	11400714819323198485u /* (2^64)*(sqrt(5)-1)/2 */
-#else				/* assume 32 bits */
-# define POINTER_BITS		32
-# define HASH_MULTIPLIER	2654435769u	      /* (2^32)*(sqrt(5)-1)/2 */
-#endif
 
 /*
  * Return the (shared) pool mutex associated with the specified address.
@@ -104,8 +97,7 @@ mtx_pool_find(struct mtx_pool *pool, void *ptr)
 	 * Fibonacci hash, see Knuth's
 	 * _Art of Computer Programming, Volume 3 / Sorting and Searching_
 	 */
-	p = ((HASH_MULTIPLIER * (uintptr_t)ptr) >> pool->mtx_pool_shift) &
-	    pool->mtx_pool_mask;
+	p = hashptr_fib(ptr, pool->mtx_pool_bits);
 	return (&pool->mtx_pool_ary[p]);
 }
 
@@ -119,7 +111,7 @@ mtx_pool_initialize(struct mtx_pool *pool, const char *mtx_name, int pool_size,
 	pool->mtx_pool_mask = pool_size - 1;
 	for (i = 1, maskbits = 0; (i & pool_size) == 0; i = i << 1)
 		maskbits++;
-	pool->mtx_pool_shift = POINTER_BITS - maskbits;
+	pool->mtx_pool_bits = maskbits;
 	pool->mtx_pool_next = 0;
 	for (i = 0; i < pool_size; ++i)
 		mtx_init(&pool->mtx_pool_ary[i], mtx_name, NULL, opts);
