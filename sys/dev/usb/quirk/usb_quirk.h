@@ -117,6 +117,7 @@ enum {
 	UQ_MSC_DYMO_EJECT,	/* ejects Dymo MSC device */
 	UQ_AU_SET_SPDIF_CM6206,	/* enable S/PDIF audio output */
 	UQ_WMT_IGNORE,          /* device should be ignored by wmt driver */
+	UQ_UPLCOM_NO_DIVISOR,	/* PL2303 ignores baud rate divisors */
 
 	USB_QUIRK_MAX
 };

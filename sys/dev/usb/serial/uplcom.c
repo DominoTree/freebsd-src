@@ -104,6 +104,7 @@
 #define	USB_DEBUG_VAR uplcom_debug
 #include <dev/usb/usb_debug.h>
 #include <dev/usb/usb_process.h>
+#include <dev/usb/quirk/usb_quirk.h>
 
 #include <dev/usb/serial/usb_serial.h>
 
@@ -175,6 +176,7 @@ struct uplcom_softc {
 	uint8_t	sc_ctrl_iface_no;
 	uint8_t	sc_data_iface_no;
 	uint8_t	sc_iface_index[2];
+	bool	sc_no_divisor;		/* UQ_UPLCOM_NO_DIVISOR */
 };
 
 /* prototypes */
@@ -405,6 +407,7 @@ uplcom_attach(device_t dev)
 		sc->sc_chiptype = TYPE_PL2303HXD;
 		/* or EA, that is HXD with ESD protection */
 		/* or RA, that has internal voltage level converter that works only up to 1Mbaud (!) */
+		/* some chips reporting as HXD ignore divisors */
 		break;
 	case 0x0500:
 		sc->sc_chiptype = TYPE_PL2303HXD;
@@ -442,6 +445,9 @@ uplcom_attach(device_t dev)
 		if (err)
 			sc->sc_chiptype = TYPE_PL2303HXN;
 	}
+
+	if (usb_test_quirk(uaa, UQ_UPLCOM_NO_DIVISOR))
+		sc->sc_no_divisor = true;
 
 	switch (sc->sc_chiptype) {
 	case TYPE_PL2303:
@@ -872,7 +878,7 @@ uplcom_cfg_param(struct ucom_softc *ucom, struct termios *t)
 	 * NOTE: If unsupported baud rates are set directly, the PL2303* uses 9600 baud.
 	 */
 	if ((t->c_ospeed & 0x80000000) || uplcom_baud_supported(t->c_ospeed) ||
-	    sc->sc_chiptype == TYPE_PL2303HXN)
+	    sc->sc_chiptype == TYPE_PL2303HXN || sc->sc_no_divisor)
 		USETDW(ls.dwDTERate, t->c_ospeed);
 	else
 		t->c_ospeed = uplcom_encode_baud_rate_divisor((uint8_t*)&ls.dwDTERate, t->c_ospeed);
