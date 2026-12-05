@@ -25,7 +25,7 @@
 .\"
 .\"     $OpenBSD: hash.9,v 1.5 2003/04/17 05:08:39 jmc Exp $
 .\"
-.Dd June 30, 2015
+.Dd December 4, 2026
 .Dt HASH 9
 .Os
 .Sh NAME
@@ -36,6 +36,9 @@
 .Nm hash32_strn ,
 .Nm hash32_stre ,
 .Nm hash32_strne ,
+.Nm hash32_fib ,
+.Nm hash64_fib ,
+.Nm hashptr_fib ,
 .Nm jenkins_hash ,
 .Nm jenkins_hash32 ,
 .Nm murmur3_32_hash ,
@@ -53,6 +56,12 @@
 .Fn hash32_stre "const void *buf" "int end" "const char **ep" "uint32_t hash"
 .Ft uint32_t
 .Fn hash32_strne "const void *buf" "size_t len" "int end" "const char **ep" "uint32_t hash"
+.Ft uint32_t
+.Fn hash32_fib "uint32_t val" "unsigned int bits"
+.Ft uint64_t
+.Fn hash64_fib "uint64_t val" "unsigned int bits"
+.Ft uintptr_t
+.Fn hashptr_fib "const void *ptr" "unsigned int bits"
 .Ft uint32_t
 .Fn jenkins_hash "const void *buf" "size_t len" "uint32_t hash"
 .Ft uint32_t
@@ -127,6 +136,21 @@ it is set to the point in the buffer at which the hash function
 terminated hashing.
 .Pp
 The
+.Fn hash32_fib ,
+.Fn hash64_fib
+and
+.Fn hashptr_fib
+functions hash a 32-bit integer, a 64-bit integer and a pointer to an index
+for a table of 2^\c
+.Fa bits
+buckets.
+They multiply by a constant derived from the golden ratio and return the upper
+.Fa bits
+bits of the product (Fibonacci hashing).
+.Fa bits
+may be 0, which yields 0, and at most the width of the value hashed.
+.Pp
+The
 .Fn jenkins_hash
 function has same semantics as the
 .Fn hash32_buf ,
@@ -156,6 +180,14 @@ but implement the 32-bit version of MurmurHash3.
 The
 .Fn hash32
 functions return a 32 bit hash value of the buffer or string.
+.Pp
+The
+.Fn hash32_fib ,
+.Fn hash64_fib
+and
+.Fn hashptr_fib
+functions return a value less than 2^\c
+.Fa bits .
 .Sh EXAMPLES
 .Bd -literal -offset indent
 LIST_HEAD(head, cache) *hashtbl = NULL;

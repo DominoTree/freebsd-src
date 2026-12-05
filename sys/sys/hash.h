@@ -120,6 +120,32 @@ hash32_strne(const void *buf, size_t len, int end, const char **ep,
 	return hash;
 }
 
+/*
+ * Fibonacci hashing (Knuth, TAOCP vol. 3, sec. 6.4): return the upper
+ * bits bits of val times 2^N / phi^2.
+ */
+static __inline uint32_t
+hash32_fib(uint32_t val, unsigned int bits)
+{
+	return (bits == 0 ? 0 : (val * 0x61c88647U) >> (32 - bits));
+}
+
+static __inline uint64_t
+hash64_fib(uint64_t val, unsigned int bits)
+{
+	return (bits == 0 ? 0 : (val * 0x61c8864680b583ebULL) >> (64 - bits));
+}
+
+static __inline uintptr_t
+hashptr_fib(const void *ptr, unsigned int bits)
+{
+#ifdef __LP64__
+	return (hash64_fib((uintptr_t)ptr, bits));
+#else
+	return (hash32_fib((uintptr_t)ptr, bits));
+#endif
+}
+
 #ifdef _KERNEL
 struct hashalloc_args {
 	u_int	version;		/* for extendability, now 0 */

@@ -1220,10 +1220,13 @@ MLINKS+=gone_in.9 gone_in_dev.9
 MLINKS+=groupmember.9 realgroupmember.9
 MLINKS+=hash.9 hash32.9 \
 	hash.9 hash32_buf.9 \
+	hash.9 hash32_fib.9 \
 	hash.9 hash32_str.9 \
 	hash.9 hash32_stre.9 \
 	hash.9 hash32_strn.9 \
 	hash.9 hash32_strne.9 \
+	hash.9 hash64_fib.9 \
+	hash.9 hashptr_fib.9 \
 	hash.9 jenkins_hash.9 \
 	hash.9 jenkins_hash32.9
 MLINKS+=hashalloc.9 hashfree.9
