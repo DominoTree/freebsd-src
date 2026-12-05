@@ -35,6 +35,7 @@
 #include <sys/systm.h>
 #include <sys/domainset.h>
 #include <sys/eventhandler.h>
+#include <sys/hash.h>
 #include <sys/jail.h>
 #include <sys/kernel.h>
 #include <sys/kthread.h>
@@ -403,20 +404,7 @@ SYSCTL_INT(_security_bsd, OID_AUTO, unprivileged_syspmcs, CTLFLAG_RWTUN,
     &pmc_unprivileged_syspmcs, 0,
     "allow unprivileged process to allocate system PMCs");
 
-/*
- * Hash function.  Discard the lower 2 bits of the pointer since
- * these are always zero for our uses.  The hash multiplier is
- * round((2^LONG_BIT) * ((sqrt(5)-1)/2)).
- */
-#if	LONG_BIT == 64
-#define	_PMC_HM		11400714819323198486u
-#elif	LONG_BIT == 32
-#define	_PMC_HM		2654435769u
-#else
-#error 	Must know the size of 'long' to compile
-#endif
-
-#define	PMC_HASH_PTR(P,M)	((((unsigned long) (P) >> 2) * _PMC_HM) & (M))
+#define	PMC_HASH_PTR(P, M)	hashptr_fib((P), flsl(M))
 
 /*
  * Syscall structures
