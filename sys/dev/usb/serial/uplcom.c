@@ -397,6 +397,11 @@ uplcom_attach(device_t dev)
 		/* or TA, that is HX with external crystal */
 		break;
 	case 0x0400:
+		if (UGETW(dd->bcdUSB) == 0x0200) {
+			/* GL */
+			sc->sc_chiptype = TYPE_PL2303HXN;
+			break;
+		}
 		sc->sc_chiptype = TYPE_PL2303HXD;
 		/* or EA, that is HXD with ESD protection */
 		/* or RA, that has internal voltage level converter that works only up to 1Mbaud (!) */
@@ -425,7 +430,8 @@ uplcom_attach(device_t dev)
 	 * and PL2303HXN can be distinguished by issuing an old-style request
 	 * (on a status register) to the new chip and checking the error.
 	 */
-	if (sc->sc_chiptype == TYPE_PL2303HX) {
+	if (sc->sc_chiptype == TYPE_PL2303HX ||
+	    (UGETW(dd->bcdDevice) == 0x0500 && UGETW(dd->bcdUSB) == 0x0200)) {
 		req.bmRequestType = UT_READ_VENDOR_DEVICE;
 		req.bRequest = UPLCOM_SET_REQUEST;
 		USETW(req.wValue, UPLCOM_STATUS_REG_PL2303HX);
