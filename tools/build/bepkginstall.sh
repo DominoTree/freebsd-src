@@ -285,9 +285,17 @@ fi
 
 ## Upgrade third-party packages if requested.
 if [ -z "${NO_PKG_UPGRADE}" ]; then
-	installed_pkgs=$(${BE_PKG} query -a '%n') || \
+	installed_pkgs=$(${BE_PKG} query -a '%k %n') || \
 		errx "Unable to list installed packages"
-	third_party_pkgs=$(printf '%s\n' "${installed_pkgs}" | awk '!/^FreeBSD-/')
+	# pkg upgrade fails when a named package is locked, so leave those out.
+	locked_pkgs=$(printf '%s\n' "${installed_pkgs}" | \
+	    awk '$1 != 0 && $2 !~ /^FreeBSD-/ { print $2 }')
+	third_party_pkgs=$(printf '%s\n' "${installed_pkgs}" | \
+	    awk '$1 == 0 && $2 !~ /^FreeBSD-/ { print $2 }')
+	if [ -n "${locked_pkgs}" ]; then
+		echo "Skipping locked packages:" \
+		    "$(printf '%s\n' "${locked_pkgs}" | xargs)"
+	fi
 	if [ -n "${third_party_pkgs}" ]; then
 		echo "Upgrading third-party packages ..."
 		${BE_PKG} update || errx "Unable to update pkg"
