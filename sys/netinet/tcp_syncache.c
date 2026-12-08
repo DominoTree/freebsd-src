@@ -49,6 +49,7 @@
 #include <sys/mbuf.h>
 #include <sys/proc.h>		/* for proc0 declaration */
 #include <sys/random.h>
+#include <sys/smp.h>
 #include <sys/socket.h>
 #include <sys/socketvar.h>
 #include <sys/syslog.h>
@@ -923,11 +924,17 @@ syncache_socket(struct syncache *sc, struct socket *lso, struct mbuf *m)
 	if (m != NULL && M_HASHTYPE_ISRSS(m) && m->m_pkthdr.rcvif != NULL &&
 	    (if_getflags(m->m_pkthdr.rcvif) & IFF_LOOPBACK) == 0)
 		inp->inp_lb_flags |= INP_LB_RXHASH;
-	if (V_tcp_reuseport_lb_accept_cpu &&
+	if (V_in_pcblb_accept_cpu &&
 	    (lso->so_options & SO_REUSEPORT_LB) != 0) {
 		tag = atomic_load_16(&sotoinpcb(lso)->inp_lb_cpu);
-		tp->t_hpts_cpu = tag != INP_LB_CPU_NONE ? tag : curcpu;
-		tp->t_flags2 |= TF2_HPTS_CPU_SET;
+		if (tag == INP_LB_CPU_NONE &&
+		    (inp->inp_lb_flags & INP_LB_RXHASH) != 0)
+			tag = curcpu;
+		/* CPU ids can be sparse; HPTS has mp_ncpus entries. */
+		if (tag < mp_ncpus) {
+			tp->t_hpts_cpu = tag;
+			tp->t_flags2 |= TF2_HPTS_CPU_SET;
+		}
 	}
 
 	tp->t_state = TCPS_SYN_RECEIVED;

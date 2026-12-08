@@ -198,7 +198,7 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash)
 		return (NULL);
 
 	map = atomic_load_consume_ptr(&grp->il_map);
-	if (map != NULL) {
+	if (map != NULL && V_in_pcblb_accept_cpu) {
 		entry = map->lm_cpu[curcpu];
 		n = entry & 0xffff;
 		if (n != 0) {

@@ -252,6 +252,7 @@ SYSCTL_INT(_net_inet_ip, OID_AUTO, connect_inaddr_wild,
     "Allow connecting to INADDR_ANY or INADDR_BROADCAST for connect(2)");
 #endif
 
+VNET_DEFINE(bool, in_pcblb_accept_cpu) = true;
 VNET_DEFINE(bool, in_pcblb_balance) = true;
 counter_u64_t in_pcblb_by_map, in_pcblb_by_hash;
 SYSCTL_DECL(_net_inet_ip);
@@ -324,46 +325,36 @@ in_pcblbgroup_ring(u_int cpu, uint32_t level)
 	return (NULL);
 }
 
-/* Rebuild the map.  No tagged member, no map. */
+/* Rebuild the map.  No tagged member or counted CPU, no map. */
 static void
 in_pcblbgroup_remap(struct inpcblbgroup *grp)
 {
-	cpuset_t rxset;
 	const cpuset_t *ring;
 	struct inpcblbmap *map, *old;
 	uint32_t *fill, *supply;
 	uint16_t *deficit, *order, *rxcpu;
 	uint64_t acc, total;
 	size_t msz, ssz;
-	uint32_t given, i, j, k, level, nlevels, nmembers, nrx, nslots, take;
-	uint32_t weight;
+	uint32_t best, given, i, j, k, level, nlevels, nmembers, nrx, nslots;
+	uint32_t take, weight;
 	u_int cpu;
 	uint16_t tag;
-	bool balance, learned;
+	bool balance;
 
 	map = NULL;
 	nmembers = grp->il_inpcnt;
 	if (nmembers == 0)
 		goto publish;
 
-	CPU_ZERO(&rxset);
-	for (i = 0; i < nmembers; i++) {
-		tag = grp->il_inp[i]->inp_lb_cpu;
-		if (tag != INP_LB_CPU_NONE)
-			CPU_SET(tag, &rxset);
-	}
-	if (CPU_EMPTY(&rxset))
+	for (i = 0; i < nmembers; i++)
+		if (grp->il_inp[i]->inp_lb_cpu != INP_LB_CPU_NONE)
+			break;
+	if (i == nmembers)
 		goto publish;
-	learned = false;
 	nrx = 0;
-	for (cpu = 0; cpu <= mp_maxid; cpu++) {
-		if (in_pcblbgroup_rxcnt(grp, cpu) == 0)
-			continue;
-		learned = true;
-		nrx++;
-	}
-	if (!learned)
-		nrx = CPU_COUNT(&rxset);
+	for (cpu = 0; cpu <= mp_maxid; cpu++)
+		if (in_pcblbgroup_rxcnt(grp, cpu) != 0)
+			nrx++;
 	if (nrx == 0)
 		goto publish;
 
@@ -394,26 +385,17 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 	order = rxcpu + nrx;
 	deficit = order + nmembers;
 
+	/* The counts rise under us; read each once. */
 	i = 0;
 	total = 0;
-	if (learned) {
-		/* The counts rise under us; read each once. */
-		for (cpu = 0; cpu <= mp_maxid && i < nrx; cpu++) {
-			weight = in_pcblbgroup_rxcnt(grp, cpu);
-			if (weight == 0)
-				continue;
-			rxcpu[i] = cpu;
-			supply[i] = weight;
-			total += weight;
-			i++;
-		}
-	} else {
-		CPU_FOREACH_ISSET(cpu, &rxset) {
-			rxcpu[i] = cpu;
-			supply[i] = 1;
-			total++;
-			i++;
-		}
+	for (cpu = 0; cpu <= mp_maxid && i < nrx; cpu++) {
+		weight = in_pcblbgroup_rxcnt(grp, cpu);
+		if (weight == 0)
+			continue;
+		rxcpu[i] = cpu;
+		supply[i] = weight;
+		total += weight;
+		i++;
 	}
 	MPASS(i == nrx);
 	if (i != nrx || total == 0) {
@@ -461,6 +443,7 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 				if (ring == NULL)
 					continue;
 			}
+			best = nmembers;
 			for (k = 0; k < nmembers && supply[i] > 0; k++) {
 				j = order[k];
 				if (deficit[j] == 0)
@@ -474,11 +457,24 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 					    !CPU_ISSET(tag, ring))
 						continue;
 				}
+				/* Not balancing, the least loaded takes all. */
+				if (!balance) {
+					if (best == nmembers ||
+					    deficit[j] > deficit[best])
+						best = j;
+					continue;
+				}
 				take = MIN(deficit[j], supply[i]);
 				deficit[j] -= take;
 				supply[i] -= take;
 				while (take-- > 0)
 					map->lm_slot[fill[i]++] = grp->il_inp[j];
+			}
+			if (best != nmembers) {
+				deficit[best] -= supply[i];
+				for (; supply[i] > 0; supply[i]--)
+					map->lm_slot[fill[i]++] =
+					    grp->il_inp[best];
 			}
 		}
 	}
@@ -794,7 +790,7 @@ in_pcblbgroup_count(struct inpcblbgroup *grp, u_int cpu)
 	uint32_t win;
 
 	win = grp->il_rxwin;
-	if ((int)(ticks - grp->il_rxtick) > INPCBLB_RXWINDOW) {
+	if ((u_int)(ticks - grp->il_rxtick) > INPCBLB_RXWINDOW) {
 		win ^= 1;
 		memset(&grp->il_rxcnt[win * (mp_maxid + 1)], 0,
 		    (mp_maxid + 1) * sizeof(uint32_t));
@@ -841,7 +837,7 @@ in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 		NET_EPOCH_ENTER(et);
 		grp = atomic_load_consume_ptr(&inp->inp_lbgroup);
 		if (grp != NULL &&
-		    (int)(ticks - atomic_load_int(&grp->il_rxtick)) <=
+		    (u_int)(ticks - atomic_load_int(&grp->il_rxtick)) <=
 		    INPCBLB_RXWINDOW) {
 			cnt = &grp->il_rxcnt[atomic_load_int(&grp->il_rxwin) *
 			    (mp_maxid + 1) + cpu];

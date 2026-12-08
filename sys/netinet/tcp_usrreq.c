@@ -126,9 +126,8 @@ static void	tcp_fill_info(const struct tcpcb *, struct tcp_info *);
 
 static int	tcp_pru_options_support(struct tcpcb *tp, int flags);
 
-VNET_DEFINE(bool, tcp_reuseport_lb_accept_cpu) = true;
 SYSCTL_BOOL(_net_inet_tcp, OID_AUTO, reuseport_lb_accept_cpu,
-    CTLFLAG_VNET | CTLFLAG_RWTUN, &VNET_NAME(tcp_reuseport_lb_accept_cpu), 0,
+    CTLFLAG_VNET | CTLFLAG_RWTUN, &VNET_NAME(in_pcblb_accept_cpu), 0,
     "Learn SO_REUSEPORT_LB receive and listener CPUs from accept(2)");
 SYSCTL_BOOL(_net_inet_tcp, OID_AUTO, reuseport_lb_balance,
     CTLFLAG_VNET | CTLFLAG_RWTUN, &VNET_NAME(in_pcblb_balance), 0,
@@ -482,7 +481,7 @@ tcp_usr_accepted(struct socket *head, struct socket *so)
 	struct inpcb *inp;
 
 	inp = sotoinpcb(so);
-	if (inp != NULL && V_tcp_reuseport_lb_accept_cpu)
+	if (inp != NULL && V_in_pcblb_accept_cpu)
 		in_pcblbgroup_accepted(sotoinpcb(head), inp);
 }
 

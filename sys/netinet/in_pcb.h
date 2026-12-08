@@ -541,6 +541,8 @@ void 	inp_4tuple_get(struct inpcb *inp, uint32_t *laddr, uint16_t *lp,
 
 VNET_DECLARE(uint32_t, in_pcbhashseed);
 #define	V_in_pcbhashseed	VNET(in_pcbhashseed)
+VNET_DECLARE(bool, in_pcblb_accept_cpu);
+#define	V_in_pcblb_accept_cpu	VNET(in_pcblb_accept_cpu)
 VNET_DECLARE(bool, in_pcblb_balance);
 #define	V_in_pcblb_balance	VNET(in_pcblb_balance)
 extern counter_u64_t in_pcblb_by_map, in_pcblb_by_hash;
