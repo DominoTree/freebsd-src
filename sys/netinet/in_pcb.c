@@ -254,6 +254,11 @@ SYSCTL_INT(_net_inet_ip, OID_AUTO, connect_inaddr_wild,
 
 VNET_DEFINE(bool, in_pcblb_balance) = true;
 counter_u64_t in_pcblb_by_map, in_pcblb_by_hash;
+SYSCTL_DECL(_net_inet_ip);
+SYSCTL_COUNTER_U64(_net_inet_ip, OID_AUTO, reuseport_lb_by_map, CTLFLAG_RD,
+    &in_pcblb_by_map, "SO_REUSEPORT_LB listeners picked by receive-CPU map");
+SYSCTL_COUNTER_U64(_net_inet_ip, OID_AUTO, reuseport_lb_by_hash, CTLFLAG_RD,
+    &in_pcblb_by_hash, "SO_REUSEPORT_LB listeners picked by hash");
 
 static void
 in_pcblb_init(void *arg __unused)

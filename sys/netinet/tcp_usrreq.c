@@ -133,10 +133,6 @@ SYSCTL_BOOL(_net_inet_tcp, OID_AUTO, reuseport_lb_accept_cpu,
 SYSCTL_BOOL(_net_inet_tcp, OID_AUTO, reuseport_lb_balance,
     CTLFLAG_VNET | CTLFLAG_RWTUN, &VNET_NAME(in_pcblb_balance), 0,
     "Deal SO_REUSEPORT_LB connections equally across listeners");
-SYSCTL_COUNTER_U64(_net_inet_tcp, OID_AUTO, reuseport_lb_by_map, CTLFLAG_RD,
-    &in_pcblb_by_map, "SO_REUSEPORT_LB listeners picked by receive-CPU map");
-SYSCTL_COUNTER_U64(_net_inet_tcp, OID_AUTO, reuseport_lb_by_hash, CTLFLAG_RD,
-    &in_pcblb_by_hash, "SO_REUSEPORT_LB listeners picked by hash");
 
 static void
 tcp_bblog_pru(struct tcpcb *tp, uint32_t pru, int error)
