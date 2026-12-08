@@ -125,7 +125,8 @@ struct inpcb *in6_pcblookup_local(struct inpcbinfo_ctx *,
 struct inpcb *in6_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
 	    const struct in6_addr *faddr, u_int fport_arg,
 	    const struct in6_addr *laddr, u_int lport_arg,
-	    int lookupflags, uint8_t numa_domain, int fib);
+	    int lookupflags, uint8_t numa_domain, int fib,
+	    const struct mbuf *m);
 int     in_pcbinshash(struct inpcb *, struct inpcbinfo_ctx *);
 void    in_pcbrehash(struct inpcb *, struct inpcbinfo_ctx *);
 void    in_pcbremhash(struct inpcb *);
@@ -187,7 +188,8 @@ struct inpcblbgroup {
  * non-empty group: the caller reads NULL as no group.
  */
 static inline struct inpcb *
-in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash)
+in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
+    const struct mbuf *m)
 {
 	const struct inpcblbmap *map;
 	struct inpcb *inp;
@@ -198,7 +200,7 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash)
 		return (NULL);
 
 	map = atomic_load_consume_ptr(&grp->il_map);
-	if (map != NULL && V_in_pcblb_accept_cpu) {
+	if (map != NULL && V_in_pcblb_accept_cpu && in_pcblb_rxhash(m)) {
 		entry = map->lm_cpu[curcpu];
 		n = entry & 0xffff;
 		if (n != 0) {

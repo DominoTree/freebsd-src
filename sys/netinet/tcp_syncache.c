@@ -921,11 +921,10 @@ syncache_socket(struct syncache *sc, struct socket *lso, struct mbuf *m)
 	inp->inp_numa_domain = sc->sc_numa_domain;
 #endif
 	inp->inp_lb_cpu = curcpu;
-	if (m != NULL && M_HASHTYPE_ISRSS(m) && m->m_pkthdr.rcvif != NULL &&
-	    (if_getflags(m->m_pkthdr.rcvif) & IFF_LOOPBACK) == 0)
+	if (in_pcblb_rxhash(m))
 		inp->inp_lb_flags |= INP_LB_RXHASH;
 	if (V_in_pcblb_accept_cpu &&
-	    (lso->so_options & SO_REUSEPORT_LB) != 0) {
+	    atomic_load_ptr(&sotoinpcb(lso)->inp_lbgroup) != NULL) {
 		tag = atomic_load_16(&sotoinpcb(lso)->inp_lb_cpu);
 		if (tag == INP_LB_CPU_NONE &&
 		    (inp->inp_lb_flags & INP_LB_RXHASH) != 0)
@@ -2600,6 +2599,7 @@ syncache_pcblist(struct sysctl_req *req)
 	xt.xt_inp.xi_socket.xso_len = sizeof (struct xsocket);
 	xt.xt_inp.xi_socket.so_type = SOCK_STREAM;
 	xt.xt_inp.xi_socket.so_state = SS_ISCONNECTING;
+	xt.xt_inp.inp_lb_cpu = -1;
 
 	for (i = 0; i < V_tcp_syncache.hashsize; i++) {
 		sch = &V_tcp_syncache.hashbase[i];
