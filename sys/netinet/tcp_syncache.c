@@ -923,8 +923,7 @@ syncache_socket(struct syncache *sc, struct socket *lso, struct mbuf *m)
 	inp->inp_lb_cpu = curcpu;
 	if (in_pcblb_rxhash(m))
 		inp->inp_lb_flags |= INP_LB_RXHASH;
-	if (V_in_pcblb_accept_cpu &&
-	    atomic_load_ptr(&sotoinpcb(lso)->inp_lbgroup) != NULL) {
+	if (in_pcblb_mapped(sotoinpcb(lso))) {
 		tag = atomic_load_16(&sotoinpcb(lso)->inp_lb_cpu);
 		if (tag == INP_LB_CPU_NONE &&
 		    (inp->inp_lb_flags & INP_LB_RXHASH) != 0)

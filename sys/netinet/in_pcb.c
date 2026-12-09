@@ -136,8 +136,7 @@ VNET_DEFINE_STATIC(bool, ipport_randomized) = true;
 #ifdef INET
 static struct inpcb	*in_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
     struct in_addr faddr, u_int fport_arg, struct in_addr laddr,
-    u_int lport_arg, int lookupflags, uint8_t numa_domain, int fib,
-    const struct mbuf *m);
+    u_int lport_arg, int lookupflags, int fib, const struct mbuf *m);
 static struct inpcb	*in_pcblookup_exact(struct inpcbinfo *pcbinfo,
     struct in_addr faddr, u_short fport, struct in_addr laddr, u_short lport,
     struct inpbucket **bucketp);
@@ -270,6 +269,19 @@ in_pcblb_init(void *arg __unused)
 }
 SYSINIT(in_pcblb, SI_SUB_PROTO_DOMAININIT, SI_ORDER_ANY, in_pcblb_init, NULL);
 
+/* The listener's group steers by map. */
+bool
+in_pcblb_mapped(struct inpcb *inp)
+{
+	const struct inpcblbgroup *grp;
+
+	NET_EPOCH_ASSERT();
+	if (!V_in_pcblb_accept_cpu)
+		return (false);
+	grp = atomic_load_consume_ptr(&inp->inp_lbgroup);
+	return (grp != NULL && atomic_load_consume_ptr(&grp->il_map) != NULL);
+}
+
 /* The NIC placed this packet by flow hash. */
 bool
 in_pcblb_rxhash(const struct mbuf *m)
@@ -337,6 +349,9 @@ in_pcblbgroup_ring(u_int cpu, uint32_t level)
 	return (NULL);
 }
 
+/* in_pcblbgroup_remap() gives every counted CPU a slot. */
+CTASSERT(MAXCPU + INPCBLBGROUP_SIZMAX <= INPCBLB_SLOTS_MAX);
+
 /* Rebuild the map.  One member, no tag or no counted CPU, no map. */
 static void
 in_pcblbgroup_remap(struct inpcblbgroup *grp)
@@ -373,6 +388,7 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 	nslots = INPCBLB_SLOTS * MAX(nmembers, nrx);
 	if (nslots > INPCBLB_SLOTS_MAX)
 		nslots = INPCBLB_SLOTS_MAX;
+	nslots -= nslots % nmembers;
 
 	msz = roundup2(sizeof(*map), _Alignof(uint32_t));
 	ssz = roundup2(msz + (mp_maxid + 1) * sizeof(uint32_t),
@@ -439,8 +455,7 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 			deficit[i] = nslots;
 			continue;
 		}
-		deficit[i] = (uint64_t)nslots * (i + 1) / nmembers -
-		    (uint64_t)nslots * i / nmembers;
+		deficit[i] = nslots / nmembers;
 		if (!balance)
 			owed += deficit[i];
 	}
@@ -599,20 +614,10 @@ in_pcblbgroup_find(struct inpcb *inp, struct lbgroupbucket **bucket)
 	*bucket = &pcbinfo->ipi_lbgrouphashbase[
 	    INP_PCBPORTHASH(inp->inp_lport, pcbinfo->ipi_lbgrouphashmask)];
 	INPBUCKET_LOCK(*bucket);
-	CK_LIST_FOREACH(grp, &(*bucket)->head, il_list) {
-		struct inpcb *inp1;
-
-		for (unsigned int i = 0; i < grp->il_inpcnt; i++) {
-			if (inp == grp->il_inp[i])
-				return (grp);
-		}
-		LIST_FOREACH(inp1, &grp->il_pending, inp_lbgroup_list) {
-			if (inp == inp1)
-				return (grp);
-		}
-	}
-	INPBUCKET_UNLOCK(*bucket);
-	return (NULL);
+	grp = inp->inp_lbgroup;
+	if (grp == NULL)
+		INPBUCKET_UNLOCK(*bucket);
+	return (grp);
 }
 
 static void
@@ -776,7 +781,6 @@ static void
 in_pcbremlbgrouphash(struct lbgroupbucket *bucket, struct inpcb *inp)
 {
 	struct inpcblbgroup *grp;
-	struct inpcb *inp1;
 	int i;
 
 	INP_WLOCK_ASSERT(inp);
@@ -786,47 +790,37 @@ in_pcbremlbgrouphash(struct lbgroupbucket *bucket, struct inpcb *inp)
 	    inp->inp_pcbinfo->ipi_lbgrouphashmask)]);
 	INPBUCKET_LOCK_ASSERT(bucket);
 
-	CK_LIST_FOREACH(grp, &bucket->head, il_list) {
-		for (i = 0; i < grp->il_inpcnt; ++i) {
-			if (grp->il_inp[i] != inp)
-				continue;
+	grp = inp->inp_lbgroup;
+	MPASS(grp != NULL);
 
-			/* Unpublish before the group can be freed. */
-			atomic_store_rel_ptr((volatile uintptr_t *)
-			    &inp->inp_lbgroup, 0);
-			inp->inp_flags &= ~INP_INLBGROUP;
-			if (grp->il_inpcnt == 1 &&
-			    LIST_EMPTY(&grp->il_pending)) {
-				/* We are the last, free this local group. */
-				in_pcblbgroup_free(grp);
-			} else {
-				grp->il_inp[i] =
-				    grp->il_inp[grp->il_inpcnt - 1];
+	/* Unpublish before the group can be freed. */
+	atomic_store_rel_ptr((volatile uintptr_t *)&inp->inp_lbgroup, 0);
+	inp->inp_flags &= ~INP_INLBGROUP;
+	for (i = 0; i < grp->il_inpcnt; ++i) {
+		if (grp->il_inp[i] != inp)
+			continue;
 
-				/*
-				 * Synchronize with in_pcblookup_lbgroup().
-				 */
-				atomic_store_rel_int(&grp->il_inpcnt,
-				    grp->il_inpcnt - 1);
-				in_pcblbgroup_remap(grp);
-			}
-			return;
+		if (grp->il_inpcnt == 1 && LIST_EMPTY(&grp->il_pending)) {
+			/* We are the last, free this local group. */
+			in_pcblbgroup_free(grp);
+		} else {
+			grp->il_inp[i] = grp->il_inp[grp->il_inpcnt - 1];
+
+			/*
+			 * Synchronize with in_pcblookup_lbgroup().
+			 */
+			atomic_store_rel_int(&grp->il_inpcnt,
+			    grp->il_inpcnt - 1);
+			in_pcblbgroup_remap(grp);
 		}
-		LIST_FOREACH(inp1, &grp->il_pending, inp_lbgroup_list) {
-			if (inp == inp1) {
-				LIST_REMOVE(inp, inp_lbgroup_list);
-				grp->il_pendcnt--;
-				atomic_store_rel_ptr((volatile uintptr_t *)
-				    &inp->inp_lbgroup, 0);
-				inp->inp_flags &= ~INP_INLBGROUP;
-				if (grp->il_inpcnt == 0 &&
-				    LIST_EMPTY(&grp->il_pending))
-					in_pcblbgroup_free(grp);
-				return;
-			}
-		}
+		return;
 	}
-	__assert_unreachable();
+
+	/* Not listening yet. */
+	LIST_REMOVE(inp, inp_lbgroup_list);
+	grp->il_pendcnt--;
+	if (grp->il_inpcnt == 0 && LIST_EMPTY(&grp->il_pending))
+		in_pcblbgroup_free(grp);
 }
 
 /* Count an accept.  True if the map is now out of date. */
@@ -1244,14 +1238,14 @@ in_pcb_lport_dest(struct inpcbinfo_ctx *ipictx, struct inpcb *inp,
 			if (lsa->sa_family == AF_INET) {
 				tmpinp = in_pcblookup_internal(&tmpctx,
 				    faddr, fport, laddr, lport, lookupflags,
-				    M_NODOM, RT_ALL_FIBS, NULL);
+				    RT_ALL_FIBS, NULL);
 			}
 #endif
 #ifdef INET6
 			if (lsa->sa_family == AF_INET6) {
 				tmpinp = in6_pcblookup_internal(&tmpctx,
 				    faddr6, fport, laddr6, lport, lookupflags,
-				    M_NODOM, RT_ALL_FIBS, NULL);
+				    RT_ALL_FIBS, NULL);
 			}
 #endif
 		} else {
@@ -2637,15 +2631,17 @@ in_pcblookup_lb_match(const struct inpcblbgroup *grp, int domain, int fib)
 static struct inpcb *
 in_pcblookup_lbgroup(const struct inpcbinfo *pcbinfo,
     const struct in_addr *faddr, uint16_t fport, const struct in_addr *laddr,
-    uint16_t lport, int domain, int fib, struct lbgroupbucket **bucketp,
+    uint16_t lport, int fib, struct lbgroupbucket **bucketp,
     const struct mbuf *m)
 {
 	struct lbgroupbucket *bucket;
 	struct inpcblbgroup *grp;
 	struct inpcblbgroup *jail_exact, *jail_wild, *local_exact, *local_wild;
+	int domain;
 
 	NET_EPOCH_ASSERT();
 	MPASS(bucketp != NULL || SMR_ENTERED(pcbinfo->ipi_smr));
+	domain = m != NULL ? m->m_pkthdr.numa_domain : M_NODOM;
 
 	/*
 	 * Search for an LB group match based on the following criteria:
@@ -2915,7 +2911,7 @@ in_pcblookup_wild_locked(struct inpcbinfo *pcbinfo, struct in_addr laddr,
 static struct inpcb *
 in_pcblookup_internal(struct inpcbinfo_ctx *ipictx, struct in_addr faddr,
     u_int fport_arg, struct in_addr laddr, u_int lport_arg, int lookupflags,
-    uint8_t numa_domain, int fib, const struct mbuf *m)
+    int fib, const struct mbuf *m)
 {
 	const u_short fport = fport_arg, lport = lport_arg;
 	struct inpcb *inp;
@@ -2934,7 +2930,7 @@ in_pcblookup_internal(struct inpcbinfo_ctx *ipictx, struct in_addr faddr,
 
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
 		inp = in_pcblookup_lbgroup(ipictx->pcbinfo, &faddr, fport,
-		    &laddr, lport, numa_domain, fib, &ipictx->lbbucket, m);
+		    &laddr, lport, fib, &ipictx->lbbucket, m);
 		if (inp == NULL) {
 			/*
 			 * Unlock the lbbucket to avoid LOR.  If the lookup
@@ -2960,7 +2956,7 @@ in_pcblookup_internal(struct inpcbinfo_ctx *ipictx, struct in_addr faddr,
 static struct inpcb *
 in_pcblookup_with_lock(struct inpcbinfo *pcbinfo, struct in_addr faddr,
     u_int fport, struct in_addr laddr, u_int lport, int lookupflags,
-    uint8_t numa_domain, int fib, const struct mbuf *m)
+    int fib, const struct mbuf *m)
 {
 	struct inpcbinfo_ctx ipictx = {
 		.pcbinfo = pcbinfo
@@ -2972,7 +2968,7 @@ in_pcblookup_with_lock(struct inpcbinfo *pcbinfo, struct in_addr faddr,
 	    ("%s: LOCKPCB not set", __func__));
 
 	inp = in_pcblookup_internal(&ipictx, faddr, fport, laddr, lport,
-	    lookupflags & ~INPLOOKUP_LOCKMASK, numa_domain, fib, m);
+	    lookupflags & ~INPLOOKUP_LOCKMASK, fib, m);
 	if (inp != NULL && !inp_trylock(inp, lockflags)) {
 		in_pcbref(inp);
 		inpcbinfo_ctx_release(&ipictx);
@@ -2988,7 +2984,7 @@ in_pcblookup_with_lock(struct inpcbinfo *pcbinfo, struct in_addr faddr,
 static struct inpcb *
 in_pcblookup_smr(struct inpcbinfo *pcbinfo, struct in_addr faddr,
     u_int fport_arg, struct in_addr laddr, u_int lport_arg, int lookupflags,
-    uint8_t numa_domain, int fib, const struct mbuf *m)
+    int fib, const struct mbuf *m)
 {
 	struct inpcb *inp;
 	const inp_lookup_t lockflags = lookupflags & INPLOOKUP_LOCKMASK;
@@ -3018,12 +3014,12 @@ in_pcblookup_smr(struct inpcbinfo *pcbinfo, struct in_addr faddr,
 		 * out from under us.  Fall back to a precise search.
 		 */
 		return (in_pcblookup_with_lock(pcbinfo, faddr, fport, laddr,
-		    lport, lookupflags, numa_domain, fib, m));
+		    lport, lookupflags, fib, m));
 	}
 
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
 		inp = in_pcblookup_lbgroup(pcbinfo, &faddr, fport,
-		    &laddr, lport, numa_domain, fib, NULL, m);
+		    &laddr, lport, fib, NULL, m);
 		if (inp != NULL) {
 			if (__predict_true(inp_smr_lock(inp, lockflags))) {
 				if (__predict_true(in_pcblookup_wild_match(inp,
@@ -3038,7 +3034,7 @@ in_pcblookup_smr(struct inpcbinfo *pcbinfo, struct in_addr faddr,
 		}
 		if (inp == INP_LOOKUP_AGAIN) {
 			return (in_pcblookup_with_lock(pcbinfo, faddr, fport,
-			    laddr, lport, lookupflags, numa_domain, fib, m));
+			    laddr, lport, lookupflags, fib, m));
 		}
 	}
 
@@ -3061,7 +3057,7 @@ in_pcblookup(struct inpcbinfo *pcbinfo, struct in_addr faddr, u_int fport,
 
 	fib = (lookupflags & INPLOOKUP_FIB) ? if_getfib(ifp) : RT_ALL_FIBS;
 	return (in_pcblookup_smr(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags, M_NODOM, fib, NULL));
+	    lookupflags, fib, NULL));
 }
 
 struct inpcb *
@@ -3074,7 +3070,7 @@ in_pcblookup_mbuf(struct inpcbinfo *pcbinfo, struct in_addr faddr,
 	M_ASSERTPKTHDR(m);
 	fib = (lookupflags & INPLOOKUP_FIB) ? M_GETFIB(m) : RT_ALL_FIBS;
 	return (in_pcblookup_smr(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags, m->m_pkthdr.numa_domain, fib, m));
+	    lookupflags, fib, m));
 }
 #endif /* INET */
 

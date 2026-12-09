@@ -645,6 +645,7 @@ void	in_pcbdisconnect(struct inpcb *);
 void	in_pcbfree(struct inpcb *);
 int	in_pcbladdr(const struct inpcb *, struct in_addr *, struct in_addr *,
 	    struct ucred *);
+bool	in_pcblb_mapped(struct inpcb *);
 bool	in_pcblb_rxhash(const struct mbuf *);
 void	in_pcblbgroup_accepted(struct inpcb *, struct inpcb *);
 int	in_pcblbgroup_numa(struct inpcb *, int arg);

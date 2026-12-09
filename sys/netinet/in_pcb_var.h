@@ -125,8 +125,7 @@ struct inpcb *in6_pcblookup_local(struct inpcbinfo_ctx *,
 struct inpcb *in6_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
 	    const struct in6_addr *faddr, u_int fport_arg,
 	    const struct in6_addr *laddr, u_int lport_arg,
-	    int lookupflags, uint8_t numa_domain, int fib,
-	    const struct mbuf *m);
+	    int lookupflags, int fib, const struct mbuf *m);
 int     in_pcbinshash(struct inpcb *, struct inpcbinfo_ctx *);
 void    in_pcbrehash(struct inpcb *, struct inpcbinfo_ctx *);
 void    in_pcbremhash(struct inpcb *);
@@ -211,8 +210,10 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
 			hash *= 0xc2b2ae35;
 			hash ^= hash >> 16;
 			counter_u64_add(in_pcblb_by_map, 1);
-			return (map->lm_slot[(entry >> 16) +
-			    (uint32_t)(((uint64_t)hash * n) >> 32)]);
+			inp = map->lm_slot[(entry >> 16) +
+			    (uint32_t)(((uint64_t)hash * n) >> 32)];
+			KASSERT(inp != NULL, ("%s: inp == NULL", __func__));
+			return (inp);
 		}
 	}
 
