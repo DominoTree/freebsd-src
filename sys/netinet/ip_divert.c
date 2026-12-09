@@ -806,7 +806,6 @@ div_pcblist(SYSCTL_HANDLER_ARGS)
 				sotoxsocket(dcb->dcb_socket, &xi.xi_socket);
 				xi.inp_gencnt = dcb->dcb_gencnt;
 				xi.inp_vflag = INP_IPV4; /* XXX: netstat(1) */
-				xi.inp_lb_cpu = -1;
 				xi.inp_inc.inc_ie.ie_lport = dcb->dcb_port;
 				error = SYSCTL_OUT(req, &xi, sizeof xi);
 				if (error)

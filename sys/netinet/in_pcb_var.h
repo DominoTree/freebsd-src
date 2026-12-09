@@ -147,11 +147,15 @@ struct inpcblbgroup *in_pcblbgroup_find(struct inpcb *inp,
  * is never modified once published: a new one is built under the bucket
  * lock and swapped in.
  */
+struct inpcblbrow {
+	uint16_t	lr_first;
+	uint16_t	lr_count;
+};
+
 struct inpcblbmap {
 	struct epoch_context lm_epoch_ctx;
-	uint32_t	lm_nslots;
-	uint32_t	*lm_cpu;	/* per CPU, offset << 16 | count */
-	struct inpcb	**lm_slot;	/* lm_nslots members */
+	struct inpcblbrow *lm_row;	/* per CPU, after the slots */
+	struct inpcb	*lm_slot[];
 };
 
 /*
@@ -191,8 +195,9 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
     const struct mbuf *m)
 {
 	const struct inpcblbmap *map;
+	const struct inpcblbrow *row;
 	struct inpcb *inp;
-	uint32_t count, entry, n;
+	uint32_t count;
 
 	count = atomic_load_acq_int(&grp->il_inpcnt);
 	if (count == 0)
@@ -200,9 +205,8 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
 
 	map = atomic_load_consume_ptr(&grp->il_map);
 	if (map != NULL && V_in_pcblb_accept_cpu && in_pcblb_rxhash(m)) {
-		entry = map->lm_cpu[curcpu];
-		n = entry & 0xffff;
-		if (n != 0) {
+		row = &map->lm_row[curcpu];
+		if (row->lr_count != 0) {
 			/* Ports are in the low bits; scaling uses the high. */
 			hash ^= hash >> 16;
 			hash *= 0x85ebca6b;
@@ -210,9 +214,9 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
 			hash *= 0xc2b2ae35;
 			hash ^= hash >> 16;
 			counter_u64_add(in_pcblb_by_map, 1);
-			inp = map->lm_slot[(entry >> 16) +
-			    (uint32_t)(((uint64_t)hash * n) >> 32)];
-			KASSERT(inp != NULL, ("%s: inp == NULL", __func__));
+			inp = map->lm_slot[row->lr_first + (uint32_t)
+			    (((uint64_t)hash * row->lr_count) >> 32)];
+			KASSERT(inp != NULL, ("%s: empty slot", __func__));
 			return (inp);
 		}
 	}

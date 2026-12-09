@@ -118,7 +118,7 @@ struct xinpcb {
 	int32_t		inp_flags2;		/* (s) */
 	uint32_t	inp_unused;
 	int32_t		in6p_cksum;		/* (n) */
-	int32_t		inp_lb_cpu;		/* (s) LB CPU tag, -1 if none */
+	int32_t		inp_lb_cpu;		/* (n) LB CPU + 1, or 0 */
 	int32_t		inp_spare32[3];
 	uint16_t	in6p_hops;		/* (n) */
 	uint8_t		inp_ip_tos;		/* (n) */
@@ -239,12 +239,6 @@ struct xinpgen {
     "\22INP_2PCP_SET\23INP_2PCP_BIT0\24INP_2PCP_BIT1" \
     "\25INP_2PCP_BIT2"
 
-/* Values for inp_lb_cpu. */
-#define	INP_LB_CPU_NONE		0xffff	/* no receive-CPU tag */
-
-/* Values for inp_lb_flags. */
-#define	INP_LB_RXHASH		0x01	/* flow hash placed the handshake CPU */
-
 struct sockopt_parameters {
 	struct in_conninfo sop_inc;
 	uint64_t sop_id;
@@ -350,7 +344,7 @@ struct inpcb {
 	int	inp_flags2;		/* (i) generic IP/datagram flags #2*/
 	uint8_t inp_numa_domain;	/* numa domain */
 	uint8_t inp_lb_flags;		/* (i,h) LB tag flags */
-	uint16_t inp_lb_cpu;		/* (i,h) LB receive-CPU tag */
+	uint16_t inp_lb_cpu;		/* (i,h) LB tag, or landing CPU */
 	struct	socket *inp_socket;	/* (i) back pointer to socket */
 	struct	inpcbinfo *inp_pcbinfo;	/* (c) PCB list info */
 	struct	ucred	*inp_cred;	/* (c) cache of socket cred */
@@ -399,6 +393,12 @@ struct inpcb {
 		struct route_in6 inp_route6;
 	};
 };
+
+/* Values for inp_lb_cpu. */
+#define	INP_LB_CPU_NONE		0xffff	/* no receive-CPU tag */
+
+/* Values for inp_lb_flags. */
+#define	INP_LB_RXHASH		0x01	/* flow hash placed the handshake CPU */
 
 /*
  * Per-VNET pcb database for each high-level protocol (UDP, TCP, ...) in both
