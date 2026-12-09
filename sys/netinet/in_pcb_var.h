@@ -134,7 +134,7 @@ struct inpcblbgroup *in_pcblbgroup_find(struct inpcb *inp,
 	    struct lbgroupbucket **bucket);
 
 /* Slots per member, and the most a map may hold. */
-#define	INPCBLB_SLOTS		16
+#define	INPCBLB_SLOTS		64
 #define	INPCBLB_SLOTS_MAX	4096
 
 /* Accept counting window.  A CPU silent for two windows is forgotten. */

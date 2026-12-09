@@ -930,7 +930,7 @@ syncache_socket(struct syncache *sc, struct socket *lso, struct mbuf *m)
 		    (inp->inp_lb_flags & INP_LB_RXHASH) != 0)
 			tag = curcpu;
 		/* CPU ids can be sparse; HPTS has mp_ncpus entries. */
-		if (tag < mp_ncpus) {
+		if (tag < mp_ncpus && tp->t_in_hpts == IHPTS_NONE) {
 			tp->t_hpts_cpu = tag;
 			tp->t_flags2 |= TF2_HPTS_CPU_SET;
 		}

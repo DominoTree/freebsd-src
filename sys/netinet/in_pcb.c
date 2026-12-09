@@ -275,6 +275,7 @@ bool
 in_pcblb_rxhash(const struct mbuf *m)
 {
 	return (m != NULL && M_HASHTYPE_ISRSS(m) &&
+	    (m->m_flags & (M_IP_NEXTHOP | M_IP6_NEXTHOP)) == 0 &&
 	    m->m_pkthdr.rcvif != NULL &&
 	    (if_getflags(m->m_pkthdr.rcvif) & IFF_LOOPBACK) == 0);
 }
@@ -328,14 +329,15 @@ in_pcblbgroup_ring(u_int cpu, uint32_t level)
 	uint32_t i;
 
 	cg = smp_topo_find(cpu_top, cpu);
-	for (i = 1; cg != NULL && cg->cg_parent != NULL; i++, cg = cg->cg_parent)
+	for (i = 1; cg != NULL && cg->cg_parent != NULL;
+	    i++, cg = cg->cg_parent)
 		if (i == level)
 			return (&cg->cg_mask);
 #endif
 	return (NULL);
 }
 
-/* Rebuild the map.  No tagged member or counted CPU, no map. */
+/* Rebuild the map.  One member, no tag or no counted CPU, no map. */
 static void
 in_pcblbgroup_remap(struct inpcblbgroup *grp)
 {
@@ -353,7 +355,7 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 
 	map = NULL;
 	nmembers = grp->il_inpcnt;
-	if (nmembers == 0)
+	if (nmembers < 2)
 		goto publish;
 
 	for (i = 0; i < nmembers; i++)
@@ -415,12 +417,12 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 		goto publish;
 	}
 
-	/* Slots per receiving CPU, by weight. */
+	/* Slots per receiving CPU: one each, the rest by weight. */
 	acc = 0;
 	given = 0;
 	for (i = 0; i < nrx; i++) {
 		acc += supply[i];
-		take = (uint32_t)(nslots * acc / total) - given;
+		take = (uint32_t)((nslots - nrx) * acc / total) + i + 1 - given;
 		map->lm_cpu[rxcpu[i]] = (given << 16) | take;
 		fill[i] = given;
 		supply[i] = take;
@@ -510,7 +512,8 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 				deficit[j] -= take;
 				supply[i] -= take;
 				while (take-- > 0)
-					map->lm_slot[fill[i]++] = grp->il_inp[j];
+					map->lm_slot[fill[i]++] =
+					    grp->il_inp[j];
 			}
 			if (best != nmembers) {
 				deficit[best] -= supply[i];
