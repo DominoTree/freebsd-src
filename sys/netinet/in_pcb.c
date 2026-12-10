@@ -321,18 +321,19 @@ in_pcblbmap_free_deferred(epoch_context_t ctx)
 	free(map, M_PCB);
 }
 
-/* Window win's count for cpu. */
-static uint32_t *
+/* Window win's mark for cpu. */
+static uint8_t *
 in_pcblbgroup_rxcell(const struct inpcblbgroup *grp, uint32_t win, u_int cpu)
 {
-	return (&grp->il_rxcnt[win * (mp_maxid + 1) + cpu]);
+	return (&grp->il_rxseen[win * (mp_maxid + 1) + cpu]);
 }
 
-static uint32_t
-in_pcblbgroup_rxcnt(const struct inpcblbgroup *grp, u_int cpu)
+/* cpu received a connection in either window. */
+static bool
+in_pcblbgroup_rxseen(const struct inpcblbgroup *grp, u_int cpu)
 {
-	return (*in_pcblbgroup_rxcell(grp, 0, cpu) +
-	    *in_pcblbgroup_rxcell(grp, 1, cpu));
+	return (*in_pcblbgroup_rxcell(grp, 0, cpu) != 0 ||
+	    *in_pcblbgroup_rxcell(grp, 1, cpu) != 0);
 }
 
 static uint32_t
@@ -377,9 +378,6 @@ in_pcblbgroup_ring(u_int cpu, uint32_t level)
 	return (NULL);
 }
 
-/* in_pcblbgroup_remap() gives every counted CPU a slot. */
-CTASSERT(MAXCPU + INPCBLBGROUP_SIZMAX <= INPCBLB_SLOTS_MAX);
-
 /* Rebuild the map.  One member, no tag or no counted CPU, no map. */
 static void
 in_pcblbgroup_remap(struct inpcblbgroup *grp)
@@ -388,9 +386,8 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 	struct inpcblbmap *map, *old;
 	uint32_t *fill, *supply;
 	uint16_t *order, *rxcpu, *taken;
-	uint64_t acc, total;
-	uint32_t best, given, i, j, k, level, nlevels, nmembers, nrx, nslots;
-	uint32_t nuntag, quota, take, weight;
+	uint32_t acc, best, given, i, j, k, level, nlevels, nmembers, nrx;
+	uint32_t nslots, nuntag, quota, take;
 	u_int cpu;
 	uint16_t tag;
 	bool balance;
@@ -419,16 +416,9 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 	taken = order + nmembers;
 
 	nrx = 0;
-	total = 0;
-	for (cpu = 0; cpu <= mp_maxid; cpu++) {
-		weight = in_pcblbgroup_rxcnt(grp, cpu);
-		if (weight == 0)
-			continue;
-		rxcpu[nrx] = cpu;
-		supply[nrx] = weight;
-		total += weight;
-		nrx++;
-	}
+	for (cpu = 0; cpu <= mp_maxid; cpu++)
+		if (in_pcblbgroup_rxseen(grp, cpu))
+			rxcpu[nrx++] = cpu;
 	if (nrx == 0)
 		goto publish;
 
@@ -445,12 +435,10 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 		goto publish;
 	map->lm_row = (struct inpcblbrow *)&map->lm_slot[nslots];
 
-	/* Slots per receiving CPU: one each, the rest by weight. */
-	acc = 0;
+	/* Receiving CPUs take equal runs of slots. */
 	given = 0;
 	for (i = 0; i < nrx; i++) {
-		acc += supply[i];
-		take = (uint32_t)((nslots - nrx) * acc / total) + i + 1 - given;
+		take = nslots * (i + 1) / nrx - given;
 		map->lm_row[rxcpu[i]].lr_first = given;
 		map->lm_row[rxcpu[i]].lr_count = take;
 		fill[i] = given;
@@ -467,7 +455,7 @@ in_pcblbgroup_remap(struct inpcblbgroup *grp)
 	given = 0;
 	for (i = 0; !balance && i < nrx; i++) {
 		acc += supply[i];
-		take = (uint32_t)(acc * nuntag / nmembers) - given;
+		take = acc * nuntag / nmembers - given;
 		supply[i] -= take;
 		for (; take > 0; take--, given++) {
 			j = order[nmembers - nuntag + given / quota];
@@ -550,12 +538,11 @@ in_pcblbgroup_alloc(struct ucred *cred, u_char vflag, uint16_t port,
 	struct inpcblbgroup *grp;
 	size_t bytes;
 
-	bytes = roundup2(__offsetof(struct inpcblbgroup, il_inp[size]),
-	    _Alignof(uint32_t));
-	grp = malloc(bytes + INPCBLB_RXCNT_SIZE, M_PCB, M_ZERO | M_NOWAIT);
+	bytes = __offsetof(struct inpcblbgroup, il_inp[size]);
+	grp = malloc(bytes + INPCBLB_RXSEEN_SIZE, M_PCB, M_ZERO | M_NOWAIT);
 	if (grp == NULL)
 		return (NULL);
-	grp->il_rxcnt = (uint32_t *)((char *)grp + bytes);
+	grp->il_rxseen = (uint8_t *)grp + bytes;
 	grp->il_rxtick = ticks;
 	LIST_INIT(&grp->il_pending);
 	grp->il_cred = crhold(cred);
@@ -662,7 +649,7 @@ in_pcblbgroup_resize(struct lbgroupbucket *bucket,
 	    ("invalid new local group size %d and old local group count %d",
 	     grp->il_inpsiz, old_grp->il_inpcnt));
 
-	memcpy(grp->il_rxcnt, old_grp->il_rxcnt, INPCBLB_RXCNT_SIZE);
+	memcpy(grp->il_rxseen, old_grp->il_rxseen, INPCBLB_RXSEEN_SIZE);
 	grp->il_rxwin = old_grp->il_rxwin;
 	grp->il_rxtick = old_grp->il_rxtick;
 	for (i = 0; i < old_grp->il_inpcnt; ++i) {
@@ -815,9 +802,9 @@ in_pcbremlbgrouphash(struct lbgroupbucket *bucket, struct inpcb *inp)
 		in_pcblbgroup_free(grp);
 }
 
-/* Count an accept.  True if the map is now out of date. */
+/* Mark a receive CPU.  True if the map is now out of date. */
 static bool
-in_pcblbgroup_count(struct inpcblbgroup *grp, u_int cpu)
+in_pcblbgroup_mark(struct inpcblbgroup *grp, u_int cpu)
 {
 	u_int elapsed;
 	uint32_t win;
@@ -825,25 +812,25 @@ in_pcblbgroup_count(struct inpcblbgroup *grp, u_int cpu)
 
 	win = grp->il_rxwin;
 	elapsed = ticks - grp->il_rxtick;
-	remap = in_pcblbgroup_rxcnt(grp, cpu) == 0;
+	remap = !in_pcblbgroup_rxseen(grp, cpu);
 	if (elapsed > INPCBLB_RXWINDOW) {
 		win ^= 1;
 		if (elapsed > 2 * INPCBLB_RXWINDOW)
-			memset(grp->il_rxcnt, 0, INPCBLB_RXCNT_SIZE);
+			memset(grp->il_rxseen, 0, INPCBLB_RXSEEN_SIZE);
 		else
 			memset(in_pcblbgroup_rxcell(grp, win, 0), 0,
-			    INPCBLB_RXCNT_SIZE / 2);
+			    INPCBLB_RXSEEN_SIZE / 2);
 		grp->il_rxtick = ticks;
 		atomic_store_int(&grp->il_rxwin, win);
 		remap = true;
 	}
-	atomic_add_int(in_pcblbgroup_rxcell(grp, win, cpu), 1);
+	atomic_store_8(in_pcblbgroup_rxcell(grp, win, cpu), 1);
 	return (remap);
 }
 
 /*
- * No socket locks.  The tag and counts are advisory: a stale read miscounts
- * one connection at most, and the deal reads them under the bucket lock.
+ * No socket locks.  The tag and marks are advisory: a stale read delays one
+ * mark at most, and the deal reads them under the bucket lock.
  */
 void
 in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
@@ -851,7 +838,6 @@ in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 	struct epoch_tracker et;
 	struct lbgroupbucket *bucket;
 	struct inpcblbgroup *grp;
-	uint32_t *cnt;
 	u_int cpu, worker;
 	bool remap;
 
@@ -872,14 +858,10 @@ in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 		grp = atomic_load_consume_ptr(&inp->inp_lbgroup);
 		if (grp != NULL &&
 		    (u_int)(ticks - atomic_load_int(&grp->il_rxtick)) <=
-		    INPCBLB_RXWINDOW) {
-			cnt = in_pcblbgroup_rxcell(grp,
-			    atomic_load_int(&grp->il_rxwin), cpu);
-			if (atomic_load_int(cnt) != 0) {
-				atomic_add_int(cnt, 1);
-				cpu = INP_LB_CPU_NONE;
-			}
-		}
+		    INPCBLB_RXWINDOW &&
+		    atomic_load_8(in_pcblbgroup_rxcell(grp,
+		    atomic_load_int(&grp->il_rxwin), cpu)) != 0)
+			cpu = INP_LB_CPU_NONE;
 		NET_EPOCH_EXIT(et);
 	}
 
@@ -891,7 +873,7 @@ in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 	if (grp != NULL) {
 		remap = false;
 		if (cpu != INP_LB_CPU_NONE)
-			remap = in_pcblbgroup_count(grp, cpu);
+			remap = in_pcblbgroup_mark(grp, cpu);
 		if (worker != INP_LB_CPU_NONE &&
 		    inp->inp_lb_cpu == INP_LB_CPU_NONE) {
 			atomic_store_16(&inp->inp_lb_cpu, worker);

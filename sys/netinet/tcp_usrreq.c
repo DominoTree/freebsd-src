@@ -478,11 +478,8 @@ out:
 static void
 tcp_usr_accepted(struct socket *head, struct socket *so)
 {
-	struct inpcb *inp;
-
-	inp = sotoinpcb(so);
-	if (inp != NULL && V_in_pcblb_accept_cpu)
-		in_pcblbgroup_accepted(sotoinpcb(head), inp);
+	if (V_in_pcblb_accept_cpu)
+		in_pcblbgroup_accepted(sotoinpcb(head), sotoinpcb(so));
 }
 
 #ifdef INET

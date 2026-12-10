@@ -136,11 +136,11 @@ struct inpcblbgroup *in_pcblbgroup_find(struct inpcb *inp,
 #define	INPCBLB_SLOTS		64
 #define	INPCBLB_SLOTS_MAX	4096
 
-/* Accept counting window.  A CPU silent for two windows is forgotten. */
+/* Receive-CPU window.  A CPU silent for two windows is forgotten. */
 #define	INPCBLB_RXWINDOW	(10 * hz)
 
-/* Two windows of per-CPU accept counts, in bytes. */
-#define	INPCBLB_RXCNT_SIZE	(2 * (mp_maxid + 1) * sizeof(uint32_t))
+/* Two windows of per-CPU marks, in bytes. */
+#define	INPCBLB_RXSEEN_SIZE	(2 * (mp_maxid + 1))
 
 /*
  * Each receiving CPU owns a run of slots; each slot names a member.  A map
@@ -180,8 +180,8 @@ struct inpcblbgroup {
 	uint32_t	il_inpcnt; /* cur count in il_inp[] (h) */
 	uint32_t	il_pendcnt; /* cur count in il_pending (h) */
 	struct inpcblbmap *il_map; /* selection map, or NULL (h) */
-	uint32_t	*il_rxcnt; /* per window, per CPU accepts (h) */
-	uint32_t	il_rxwin;  /* window il_rxcnt is counting into (h) */
+	uint8_t		*il_rxseen; /* per window, per CPU received (h) */
+	uint32_t	il_rxwin;  /* window il_rxseen is marking (h) */
 	int		il_rxtick; /* when that window was opened (h) */
 	struct inpcb	*il_inp[];			/* (h) */
 };
