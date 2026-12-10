@@ -179,9 +179,19 @@ struct inpcblbgroup {
 	struct inpcblbmap *il_map; /* selection map, or NULL (h) */
 	uint8_t		*il_rxseen; /* per window, per CPU received (h) */
 	uint32_t	il_rxwin;  /* window il_rxseen is marking (h) */
-	int		il_rxtick; /* when that window was opened (h) */
+	u_int		il_rxtick; /* when that window was opened (h) */
 	struct inpcb	*il_inp[];			/* (h) */
 };
+
+/* The map, unless steering is off or no CPU was marked for two windows. */
+static inline const struct inpcblbmap *
+in_pcblbgroup_map(const struct inpcblbgroup *grp)
+{
+	if (!V_in_pcblb_accept_cpu || (u_int)ticks -
+	    atomic_load_acq_int(&grp->il_rxtick) > 2 * INPCBLB_RXWINDOW)
+		return (NULL);
+	return (atomic_load_consume_ptr(&grp->il_map));
+}
 
 /* Pick a member on this CPU: its map row, else the hash. */
 static inline struct inpcb *
@@ -197,10 +207,10 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
 	if (count == 0)
 		return (NULL);
 
-	map = atomic_load_consume_ptr(&grp->il_map);
-	if (map != NULL && V_in_pcblb_accept_cpu && in_pcblb_rxhash(m)) {
+	map = in_pcblbgroup_map(grp);
+	if (map != NULL) {
 		row = &map->lm_row[curcpu];
-		if (row->lr_count != 0) {
+		if (row->lr_count != 0 && in_pcblb_rxhash(m)) {
 			/* Mix; the scaling below uses the high bits. */
 			hash ^= hash >> 16;
 			hash *= 0x85ebca6b;

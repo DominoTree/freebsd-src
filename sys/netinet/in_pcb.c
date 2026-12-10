@@ -277,10 +277,8 @@ in_pcblb_mapped(struct inpcb *inp)
 	const struct inpcblbgroup *grp;
 
 	NET_EPOCH_ASSERT();
-	if (!V_in_pcblb_accept_cpu)
-		return (false);
 	grp = atomic_load_consume_ptr(&inp->inp_lbgroup);
-	return (grp != NULL && atomic_load_consume_ptr(&grp->il_map) != NULL);
+	return (grp != NULL && in_pcblbgroup_map(grp) != NULL);
 }
 
 /* The one CPU curthread may run on, or INP_LB_CPU_NONE. */
@@ -652,14 +650,13 @@ in_pcblbgroup_resize(struct lbgroupbucket *bucket,
 	memcpy(grp->il_rxseen, old_grp->il_rxseen, INPCBLB_RXSEEN_SIZE);
 	grp->il_rxwin = old_grp->il_rxwin;
 	grp->il_rxtick = old_grp->il_rxtick;
-	for (i = 0; i < old_grp->il_inpcnt; ++i) {
+	for (i = 0; i < old_grp->il_inpcnt; ++i)
 		grp->il_inp[i] = old_grp->il_inp[i];
-		atomic_store_rel_ptr((volatile uintptr_t *)
-		    &grp->il_inp[i]->inp_lbgroup, (uintptr_t)grp);
-	}
 	grp->il_inpcnt = old_grp->il_inpcnt;
 	grp->il_map = old_grp->il_map;
-	atomic_store_rel_ptr((volatile uintptr_t *)&old_grp->il_map, 0);
+	for (i = 0; i < grp->il_inpcnt; ++i)
+		atomic_store_rel_ptr((volatile uintptr_t *)
+		    &grp->il_inp[i]->inp_lbgroup, (uintptr_t)grp);
 	CK_LIST_INSERT_HEAD(&bucket->head, grp, il_list);
 	LIST_SWAP(&old_grp->il_pending, &grp->il_pending, inpcb,
 	    inp_lbgroup_list);
@@ -668,6 +665,7 @@ in_pcblbgroup_resize(struct lbgroupbucket *bucket,
 		    (uintptr_t)grp);
 	grp->il_pendcnt = old_grp->il_pendcnt;
 	old_grp->il_pendcnt = 0;
+	atomic_store_rel_ptr((volatile uintptr_t *)&old_grp->il_map, 0);
 	in_pcblbgroup_free(old_grp);
 	return (grp);
 }
@@ -819,8 +817,8 @@ in_pcblbgroup_mark(struct inpcblbgroup *grp, u_int cpu)
 		else
 			memset(in_pcblbgroup_rxcell(grp, win, 0), 0,
 			    INPCBLB_RXSEEN_SIZE / 2);
-		grp->il_rxtick = ticks;
-		atomic_store_int(&grp->il_rxwin, win);
+		atomic_store_rel_int(&grp->il_rxwin, win);
+		atomic_store_rel_int(&grp->il_rxtick, ticks);
 		remap = true;
 	}
 	atomic_store_8(in_pcblbgroup_rxcell(grp, win, cpu), 1);
@@ -851,10 +849,10 @@ in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 		NET_EPOCH_ENTER(et);
 		grp = atomic_load_consume_ptr(&inp->inp_lbgroup);
 		if (grp != NULL &&
-		    (u_int)(ticks - atomic_load_int(&grp->il_rxtick)) <=
+		    (u_int)ticks - atomic_load_acq_int(&grp->il_rxtick) <=
 		    INPCBLB_RXWINDOW &&
 		    atomic_load_8(in_pcblbgroup_rxcell(grp,
-		    atomic_load_int(&grp->il_rxwin), cpu)) != 0)
+		    atomic_load_acq_int(&grp->il_rxwin), cpu)) != 0)
 			cpu = INP_LB_CPU_NONE;
 		NET_EPOCH_EXIT(et);
 	}
