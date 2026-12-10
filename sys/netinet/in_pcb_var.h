@@ -142,16 +142,13 @@ struct inpcblbgroup *in_pcblbgroup_find(struct inpcb *inp,
 /* Two windows of per-CPU marks, in bytes. */
 #define	INPCBLB_RXSEEN_SIZE	(2 * (mp_maxid + 1))
 
-/*
- * Each receiving CPU owns a run of slots; each slot names a member.  A map
- * is never modified once published: a new one is built under the bucket
- * lock and swapped in.
- */
+/* A receive CPU's run of slots. */
 struct inpcblbrow {
 	uint16_t	lr_first;
 	uint16_t	lr_count;
 };
 
+/* Never modified once published. */
 struct inpcblbmap {
 	struct epoch_context lm_epoch_ctx;
 	struct inpcblbrow *lm_row;	/* per CPU, after the slots */
@@ -186,10 +183,7 @@ struct inpcblbgroup {
 	struct inpcb	*il_inp[];			/* (h) */
 };
 
-/*
- * Pick a member on this CPU: its map row, else the hash.  Never NULL for a
- * non-empty group: the caller reads NULL as no group.
- */
+/* Pick a member on this CPU: its map row, else the hash. */
 static inline struct inpcb *
 in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
     const struct mbuf *m)
@@ -207,7 +201,7 @@ in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
 	if (map != NULL && V_in_pcblb_accept_cpu && in_pcblb_rxhash(m)) {
 		row = &map->lm_row[curcpu];
 		if (row->lr_count != 0) {
-			/* Ports are in the low bits; scaling uses the high. */
+			/* Mix; the scaling below uses the high bits. */
 			hash ^= hash >> 16;
 			hash *= 0x85ebca6b;
 			hash ^= hash >> 13;

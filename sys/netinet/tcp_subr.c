@@ -2309,7 +2309,7 @@ tcp_newtcpcb(struct inpcb *inp, struct tcpcb *listening_tcb)
 		if (cpu == INP_LB_CPU_NONE &&
 		    (inp->inp_lb_flags & INP_LB_RXHASH) != 0)
 			cpu = inp->inp_lb_cpu;
-		/* CPU ids can be sparse; HPTS has mp_ncpus entries. */
+		/* HPTS has mp_ncpus entries. */
 		if (cpu < mp_ncpus) {
 			tp->t_hpts_cpu = cpu;
 			tp->t_flags2 |= TF2_HPTS_CPU_SET;

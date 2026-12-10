@@ -378,7 +378,7 @@ in_pcblbgroup_ring(u_int cpu, uint32_t level)
 	return (NULL);
 }
 
-/* Rebuild the map.  One member, no tag or no counted CPU, no map. */
+/* Rebuild the map.  One member, no tag or no receive CPU, no map. */
 static void
 in_pcblbgroup_remap(struct inpcblbgroup *grp)
 {
@@ -658,7 +658,6 @@ in_pcblbgroup_resize(struct lbgroupbucket *bucket,
 		    &grp->il_inp[i]->inp_lbgroup, (uintptr_t)grp);
 	}
 	grp->il_inpcnt = old_grp->il_inpcnt;
-	/* The map moves with its members. */
 	grp->il_map = old_grp->il_map;
 	atomic_store_rel_ptr((volatile uintptr_t *)&old_grp->il_map, 0);
 	CK_LIST_INSERT_HEAD(&bucket->head, grp, il_list);
@@ -828,10 +827,6 @@ in_pcblbgroup_mark(struct inpcblbgroup *grp, u_int cpu)
 	return (remap);
 }
 
-/*
- * No socket locks.  The tag and marks are advisory: a stale read delays one
- * mark at most, and the deal reads them under the bucket lock.
- */
 void
 in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 {
@@ -844,7 +839,6 @@ in_pcblbgroup_accepted(struct inpcb *inp, struct inpcb *child)
 	if ((atomic_load_int(&inp->inp_flags) & INP_INLBGROUP) == 0)
 		return;
 
-	/* The child is ours alone. */
 	cpu = INP_LB_CPU_NONE;
 	if ((child->inp_lb_flags & INP_LB_RXHASH) != 0)
 		cpu = child->inp_lb_cpu;
