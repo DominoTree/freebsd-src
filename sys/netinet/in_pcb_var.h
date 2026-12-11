@@ -125,12 +125,35 @@ struct inpcb *in6_pcblookup_local(struct inpcbinfo_ctx *,
 struct inpcb *in6_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
 	    const struct in6_addr *faddr, u_int fport_arg,
 	    const struct in6_addr *laddr, u_int lport_arg,
-	    int lookupflags, uint8_t numa_domain, int fib);
+	    int lookupflags, int fib, const struct mbuf *m);
 int     in_pcbinshash(struct inpcb *, struct inpcbinfo_ctx *);
 void    in_pcbrehash(struct inpcb *, struct inpcbinfo_ctx *);
 void    in_pcbremhash(struct inpcb *);
 struct inpcblbgroup *in_pcblbgroup_find(struct inpcb *inp,
 	    struct lbgroupbucket **bucket);
+
+/* Slots per member, and the most a map may hold. */
+#define	INPCBLB_SLOTS		64
+#define	INPCBLB_SLOTS_MAX	4096
+
+/* Receive-CPU window.  A CPU silent for two windows is forgotten. */
+#define	INPCBLB_RXWINDOW	(10 * hz)
+
+/* Two windows of per-CPU marks, in bytes. */
+#define	INPCBLB_RXSEEN_SIZE	(2 * (mp_maxid + 1))
+
+/* A receive CPU's run of slots. */
+struct inpcblbrow {
+	uint16_t	lr_first;
+	uint16_t	lr_count;
+};
+
+/* Never modified once published. */
+struct inpcblbmap {
+	struct epoch_context lm_epoch_ctx;
+	struct inpcblbrow *lm_row;	/* per CPU, after the slots */
+	struct inpcb	*lm_slot[];
+};
 
 /*
  * Load balance groups used for the SO_REUSEPORT_LB socket option. Each group
@@ -153,7 +176,59 @@ struct inpcblbgroup {
 	uint32_t	il_inpsiz; /* max count in il_inp[] (h) */
 	uint32_t	il_inpcnt; /* cur count in il_inp[] (h) */
 	uint32_t	il_pendcnt; /* cur count in il_pending (h) */
+	struct inpcblbmap *il_map; /* selection map, or NULL (h) */
+	uint8_t		*il_rxseen; /* per window, per CPU received (h) */
+	uint32_t	il_rxwin;  /* window il_rxseen is marking (h) */
+	u_int		il_rxtick; /* when that window was opened (h) */
 	struct inpcb	*il_inp[];			/* (h) */
 };
+
+/* The map, unless steering is off or no CPU was marked for two windows. */
+static inline const struct inpcblbmap *
+in_pcblbgroup_map(const struct inpcblbgroup *grp)
+{
+	if (!V_in_pcblb_accept_cpu || (u_int)ticks -
+	    atomic_load_acq_int(&grp->il_rxtick) > 2 * INPCBLB_RXWINDOW)
+		return (NULL);
+	return (atomic_load_consume_ptr(&grp->il_map));
+}
+
+/* Pick a member on this CPU: its map row, else the hash. */
+static inline struct inpcb *
+in_pcblbgroup_select(const struct inpcblbgroup *grp, uint32_t hash,
+    const struct mbuf *m)
+{
+	const struct inpcblbmap *map;
+	const struct inpcblbrow *row;
+	struct inpcb *inp;
+	uint32_t count;
+
+	count = atomic_load_acq_int(&grp->il_inpcnt);
+	if (count == 0)
+		return (NULL);
+
+	map = in_pcblbgroup_map(grp);
+	if (map != NULL) {
+		row = &map->lm_row[curcpu];
+		if (row->lr_count != 0 && in_pcblb_rxhash(m)) {
+			/* Mix; the scaling below uses the high bits. */
+			hash ^= hash >> 16;
+			hash *= 0x85ebca6b;
+			hash ^= hash >> 13;
+			hash *= 0xc2b2ae35;
+			hash ^= hash >> 16;
+			counter_u64_add(in_pcblb_by_map, 1);
+			inp = map->lm_slot[row->lr_first + (uint32_t)
+			    (((uint64_t)hash * row->lr_count) >> 32)];
+			KASSERT(inp != NULL, ("%s: empty slot", __func__));
+			return (inp);
+		}
+	}
+
+	counter_u64_add(in_pcblb_by_hash, 1);
+	inp = grp->il_inp[hash % count];
+	KASSERT(inp != NULL, ("%s: inp == NULL", __func__));
+	return (inp);
+}
 
 #endif /* !_NETINET_IN_PCB_VAR_H_ */

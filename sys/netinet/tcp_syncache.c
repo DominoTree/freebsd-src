@@ -800,6 +800,12 @@ syncache_socket(struct syncache *sc, struct socket *lso, struct mbuf *m)
 		goto allocfail;
 	}
 	inp = sotoinpcb(so);
+	if (V_in_pcblb_accept_cpu &&
+	    atomic_load_ptr(&sotoinpcb(lso)->inp_lbgroup) != NULL) {
+		inp->inp_lb_cpu = curcpu;
+		if (in_pcblb_rxhash(m))
+			inp->inp_lb_flags |= INP_LB_RXHASH;
+	}
 	if ((tp = tcp_newtcpcb(inp, sototcpcb(lso))) == NULL) {
 		in_pcbfree(inp);
 		sodealloc(so);
