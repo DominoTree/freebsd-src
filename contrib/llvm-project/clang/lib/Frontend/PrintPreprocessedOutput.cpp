@@ -22,10 +22,13 @@
 #include "clang/Lex/Preprocessor.h"
 #include "clang/Lex/TokenConcatenation.h"
 #include "llvm/ADT/STLExtras.h"
+#include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/ErrorHandling.h"
 #include "llvm/Support/raw_ostream.h"
 #include <cstdio>
+#include <memory>
+#include <utility>
 using namespace clang;
 
 /// PrintMacroDefinition - Print a macro definition in a form that will be
@@ -836,28 +839,29 @@ void PrintPPOutputPPCallbacks::HandleNewlinesInToken(const char *TokStr,
 
 
 namespace {
-struct UnknownPragmaHandler : public PragmaHandler {
-  const char *Prefix;
+struct PragmaPrinter : public PragmaHandler {
+  StringRef Namespace;
   PrintPPOutputPPCallbacks *Callbacks;
-
-  // Set to true if tokens should be expanded
   bool ShouldExpandTokens;
 
-  UnknownPragmaHandler(const char *prefix, PrintPPOutputPPCallbacks *callbacks,
-                       bool RequireTokenExpansion)
-      : Prefix(prefix), Callbacks(callbacks),
-        ShouldExpandTokens(RequireTokenExpansion) {}
+  PragmaPrinter(StringRef Namespace, StringRef Name,
+                PrintPPOutputPPCallbacks *Callbacks, bool ShouldExpandTokens)
+      : PragmaHandler(Name), Namespace(Namespace), Callbacks(Callbacks),
+        ShouldExpandTokens(ShouldExpandTokens) {}
+
   void HandlePragma(Preprocessor &PP, PragmaIntroducer Introducer,
                     Token &PragmaTok) override {
     // Figure out what line we went to and insert the appropriate number of
     // newline characters.
     Callbacks->MoveToLine(PragmaTok.getLocation(), /*RequireStartOfLine=*/true);
-    Callbacks->OS->write(Prefix, strlen(Prefix));
+    *Callbacks->OS << "#pragma";
+    if (!Namespace.empty())
+      *Callbacks->OS << ' ' << Namespace;
     Callbacks->setEmittedTokensOnThisLine();
 
-    if (ShouldExpandTokens) {
-      // The first token does not have expanded macros. Expand them, if
-      // required.
+    if (ShouldExpandTokens && getName().empty()) {
+      // Only a fallback handler expands the first token. A named handler
+      // matched the unexpanded pragma name and must print it as written.
       auto Toks = std::make_unique<Token[]>(1);
       Toks[0] = PragmaTok;
       PP.EnterTokenStream(std::move(Toks), /*NumToks=*/1,
@@ -1089,35 +1093,38 @@ void clang::DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
       Opts.UseLineDirectives, Opts.MinimizeWhitespace, Opts.DirectivesOnly,
       Opts.KeepSystemIncludes);
 
-  // Expand macros in pragmas with -fms-extensions.  The assumption is that
-  // the majority of pragmas in such a file will be Microsoft pragmas.
-  // Remember the handlers we will add so that we can remove them later.
-  std::unique_ptr<UnknownPragmaHandler> MicrosoftExtHandler(
-      new UnknownPragmaHandler(
-          "#pragma", Callbacks,
-          /*RequireTokenExpansion=*/PP.getLangOpts().MicrosoftExt));
+  SmallVector<std::unique_ptr<PragmaPrinter>> Handlers;
+  auto AddHandler = [&](StringRef Namespace, StringRef Name,
+                        bool Expand = true) {
+    auto Handler =
+        std::make_unique<PragmaPrinter>(Namespace, Name, Callbacks, Expand);
+    PP.AddPragmaHandler(Namespace, Handler.get());
+    Handlers.push_back(std::move(Handler));
+  };
 
-  std::unique_ptr<UnknownPragmaHandler> GCCHandler(new UnknownPragmaHandler(
-      "#pragma GCC", Callbacks,
-      /*RequireTokenExpansion=*/PP.getLangOpts().MicrosoftExt));
+  // Expand unknown pragmas only with -fms-extensions.
+  for (StringRef Namespace : {"", "GCC", "clang"})
+    AddHandler(Namespace, "", PP.getLangOpts().MicrosoftExt);
 
-  std::unique_ptr<UnknownPragmaHandler> ClangHandler(new UnknownPragmaHandler(
-      "#pragma clang", Callbacks,
-      /*RequireTokenExpansion=*/PP.getLangOpts().MicrosoftExt));
-
-  PP.AddPragmaHandler(MicrosoftExtHandler.get());
-  PP.AddPragmaHandler("GCC", GCCHandler.get());
-  PP.AddPragmaHandler("clang", ClangHandler.get());
+  // Match the parser's macro expansion of external names and loop hints.
+  // With -fdirectives-only, leave the macros for the next preprocessing step.
+  if (!Opts.DirectivesOnly) {
+    AddHandler("", "redefine_extname");
+    for (StringRef Name : {"unroll", "nounroll"}) {
+      AddHandler("", Name);
+      AddHandler("GCC", Name);
+    }
+    AddHandler("", "unroll_and_jam");
+    AddHandler("", "nounroll_and_jam");
+    AddHandler("clang", "loop");
+  }
 
   // The tokens after pragma omp need to be expanded.
   //
   //  OpenMP [2.1, Directive format]
   //  Preprocessing tokens following the #pragma omp are subject to macro
   //  replacement.
-  std::unique_ptr<UnknownPragmaHandler> OpenMPHandler(
-      new UnknownPragmaHandler("#pragma omp", Callbacks,
-                               /*RequireTokenExpansion=*/true));
-  PP.AddPragmaHandler("omp", OpenMPHandler.get());
+  AddHandler("omp", "");
 
   PP.addPPCallbacks(std::unique_ptr<PPCallbacks>(Callbacks));
 
@@ -1150,8 +1157,6 @@ void clang::DoPrintPreprocessedInput(Preprocessor &PP, raw_ostream *OS,
 
   // Remove the handlers we just added to leave the preprocessor in a sane state
   // so that it can be reused (for example by a clang::Parser instance).
-  PP.RemovePragmaHandler(MicrosoftExtHandler.get());
-  PP.RemovePragmaHandler("GCC", GCCHandler.get());
-  PP.RemovePragmaHandler("clang", ClangHandler.get());
-  PP.RemovePragmaHandler("omp", OpenMPHandler.get());
+  for (const auto &Handler : Handlers)
+    PP.RemovePragmaHandler(Handler->Namespace, Handler.get());
 }
