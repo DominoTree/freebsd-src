@@ -58,6 +58,7 @@
 #include <sys/mbuf.h>
 #include <sys/priv.h>
 #include <sys/sdt.h>
+#include <sys/smp.h>
 #include <sys/socket.h>
 #include <sys/socketvar.h>
 #include <sys/protosw.h>
@@ -2222,6 +2223,7 @@ struct tcpcb *
 tcp_newtcpcb(struct inpcb *inp, struct tcpcb *listening_tcb)
 {
 	struct tcpcb *tp = intotcpcb(inp);
+	uint16_t cpu;
 #ifdef INET6
 	int isipv6 = (inp->inp_vflag & INP_IPV6) != 0;
 #endif /* INET6 */
@@ -2301,6 +2303,18 @@ tcp_newtcpcb(struct inpcb *inp, struct tcpcb *listening_tcb)
 
 	tp->t_hpts_cpu = HPTS_CPU_NONE;
 	tp->t_lro_cpu = HPTS_CPU_NONE;
+	if (listening_tcb != NULL &&
+	    in_pcblb_mapped(tptoinpcb(listening_tcb))) {
+		cpu = atomic_load_16(&tptoinpcb(listening_tcb)->inp_lb_cpu);
+		if (cpu == INP_LB_CPU_NONE &&
+		    (inp->inp_lb_flags & INP_LB_RXHASH) != 0)
+			cpu = inp->inp_lb_cpu;
+		/* HPTS has mp_ncpus entries. */
+		if (cpu < mp_ncpus) {
+			tp->t_hpts_cpu = cpu;
+			tp->t_flags2 |= TF2_HPTS_CPU_SET;
+		}
+	}
 
 	callout_init_rw(&tp->t_callout, &inp->inp_lock,
 	    CALLOUT_TRYLOCK | CALLOUT_RETURNUNLOCKED);

@@ -924,16 +924,17 @@ in6_pcblookup_lb_match(const struct inpcblbgroup *grp, int domain, int fib)
 static struct inpcb *
 in6_pcblookup_lbgroup(const struct inpcbinfo *pcbinfo,
     const struct in6_addr *faddr, uint16_t fport, const struct in6_addr *laddr,
-    uint16_t lport, uint8_t domain, int fib, struct lbgroupbucket **bucketp)
+    uint16_t lport, int fib, struct lbgroupbucket **bucketp,
+    const struct mbuf *m)
 {
 	struct lbgroupbucket *bucket;
 	struct inpcblbgroup *grp;
 	struct inpcblbgroup *jail_exact, *jail_wild, *local_exact, *local_wild;
-	struct inpcb *inp;
-	u_int count;
+	uint8_t domain;
 
 	NET_EPOCH_ASSERT();
 	MPASS(bucketp != NULL || SMR_ENTERED(pcbinfo->ipi_smr));
+	domain = m != NULL ? m->m_pkthdr.numa_domain : M_NODOM;
 
 	/*
 	 * Search for an LB group match based on the following criteria:
@@ -1000,12 +1001,8 @@ out:
 	/*
 	 * Synchronize with in_pcblbgroup_insert().
 	 */
-	count = atomic_load_acq_int(&grp->il_inpcnt);
-	if (count == 0)
-		return (NULL);
-	inp = grp->il_inp[INP6_PCBLBGROUP_PKTHASH(faddr, lport, fport) % count];
-	KASSERT(inp != NULL, ("%s: inp == NULL", __func__));
-	return (inp);
+	return (in_pcblbgroup_select(grp,
+	    INP6_PCBLBGROUP_PKTHASH(faddr, lport, fport), m));
 }
 
 static bool
@@ -1182,7 +1179,7 @@ struct inpcb *
 in6_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
     const struct in6_addr *faddr, u_int fport_arg,
     const struct in6_addr *laddr, u_int lport_arg, int lookupflags,
-    uint8_t numa_domain, int fib)
+    int fib, const struct mbuf *m)
 {
 	struct inpcb *inp;
 	u_short fport = fport_arg, lport = lport_arg;
@@ -1201,7 +1198,7 @@ in6_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
 
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
 		inp = in6_pcblookup_lbgroup(ipictx->pcbinfo, faddr, fport,
-		    laddr, lport, numa_domain, fib, &ipictx->lbbucket);
+		    laddr, lport, fib, &ipictx->lbbucket, m);
 		if (inp == NULL) {
 			/* See comment in in_pcblookup_internal(). */
 			INPBUCKET_UNLOCK(ipictx->lbbucket);
@@ -1216,7 +1213,7 @@ in6_pcblookup_internal(struct inpcbinfo_ctx *ipictx,
 static struct inpcb *
 in6_pcblookup_with_lock(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
     u_int fport, const struct in6_addr *laddr, u_int lport, int lookupflags,
-    uint8_t numa_domain, int fib)
+    int fib, const struct mbuf *m)
 {
 	struct inpcbinfo_ctx ipictx = {
 		.pcbinfo = pcbinfo
@@ -1228,7 +1225,7 @@ in6_pcblookup_with_lock(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 	    ("%s: LOCKPCB not set", __func__));
 
 	inp = in6_pcblookup_internal(&ipictx, faddr, fport, laddr, lport,
-	    lookupflags & ~INPLOOKUP_LOCKMASK, numa_domain, fib);
+	    lookupflags & ~INPLOOKUP_LOCKMASK, fib, m);
 	if (inp != NULL && !inp_trylock(inp, lockflags)) {
 		in_pcbref(inp);
 		inpcbinfo_ctx_release(&ipictx);
@@ -1244,7 +1241,7 @@ in6_pcblookup_with_lock(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 static struct inpcb *
 in6_pcblookup_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
     u_int fport_arg, const struct in6_addr *laddr, u_int lport_arg,
-    int lookupflags, uint8_t numa_domain, int fib)
+    int lookupflags, int fib, const struct mbuf *m)
 {
 	struct inpcb *inp;
 	const inp_lookup_t lockflags = lookupflags & INPLOOKUP_LOCKMASK;
@@ -1269,12 +1266,12 @@ in6_pcblookup_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 		 * out from under us.  Fall back to a precise search.
 		 */
 		return (in6_pcblookup_with_lock(pcbinfo, faddr, fport, laddr,
-		    lport, lookupflags, numa_domain, fib));
+		    lport, lookupflags, fib, m));
 	}
 
 	if ((lookupflags & INPLOOKUP_WILDCARD) != 0) {
 		inp = in6_pcblookup_lbgroup(pcbinfo, faddr, fport,
-		    laddr, lport, numa_domain, fib, NULL);
+		    laddr, lport, fib, NULL, m);
 		if (inp != NULL) {
 			if (__predict_true(inp_smr_lock(inp, lockflags))) {
 				if (__predict_true(in6_pcblookup_wild_match(inp,
@@ -1289,7 +1286,7 @@ in6_pcblookup_smr(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 		}
 		if (inp == INP_LOOKUP_AGAIN) {
 			return (in6_pcblookup_with_lock(pcbinfo, faddr, fport,
-			    laddr, lport, lookupflags, numa_domain, fib));
+			    laddr, lport, lookupflags, fib, m));
 		}
 	}
 
@@ -1312,7 +1309,7 @@ in6_pcblookup(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 
 	fib = (lookupflags & INPLOOKUP_FIB) ? if_getfib(ifp) : RT_ALL_FIBS;
 	return (in6_pcblookup_smr(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags, M_NODOM, fib));
+	    lookupflags, fib, NULL));
 }
 
 struct inpcb *
@@ -1325,7 +1322,7 @@ in6_pcblookup_mbuf(struct inpcbinfo *pcbinfo, const struct in6_addr *faddr,
 	M_ASSERTPKTHDR(m);
 	fib = (lookupflags & INPLOOKUP_FIB) ? M_GETFIB(m) : RT_ALL_FIBS;
 	return (in6_pcblookup_smr(pcbinfo, faddr, fport, laddr, lport,
-	    lookupflags, m->m_pkthdr.numa_domain, fib));
+	    lookupflags, fib, m));
 }
 
 void
