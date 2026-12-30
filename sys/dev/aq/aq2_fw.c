@@ -81,7 +81,7 @@ aq2_fw_interface_buffer_read(struct aq_hw *hw, uint32_t reg0, uint32_t *data0,
 		device_printf(hw->dev, "A2 interface buffer read timeout\n");
 		return (ETIMEDOUT);
 	}
-	return (0);
+	return (aq_hw_err_from_flags(hw));
 }
 
 /* Repack a version word into fw_version's major.minor.build layout. */

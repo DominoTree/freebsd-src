@@ -47,8 +47,12 @@
 #include <net/ethernet.h>
 #include "aq_common.h"
 
-#define AQ_WRITE_REG(hw, reg, value) \
-	bus_space_write_4((hw)->hw_tag, (hw)->hw_handle, (reg), htole32(value))
+/* Nothing is written to a departed device. */
+#define AQ_WRITE_REG(hw, reg, value) do { \
+	if ((atomic_load_acq_long(&(hw)->flags) & AQ_HW_FLAG_ERR_UNPLUG) == 0) \
+		bus_space_write_4((hw)->hw_tag, (hw)->hw_handle, (reg), \
+		    htole32(value)); \
+} while (0)
 
 #define AQ_HW_FLAG_ERR_UNPLUG	0x1UL
 

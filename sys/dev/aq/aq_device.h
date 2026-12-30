@@ -147,6 +147,7 @@ struct aq_dev {
 		bool      stalled;	/* stall already reported */
 	}                 beat[2];		/* firmware, PHY firmware */
 	bool              init_failed;		/* aq_hw_init() left the hw down */
+	bool              departed;		/* departure reported */
 	bool              reset_pending;	/* a re-init is already queued */
 	int               media_active;
 

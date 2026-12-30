@@ -788,6 +788,7 @@ aq_if_init(if_ctx_t ctx)
 		goto fail;
 	}
 	softc->init_failed = false;
+	softc->departed = false;
 
 	aq_if_media_status(ctx, &ifmr);
 
@@ -891,6 +892,10 @@ aq_if_stop(if_ctx_t ctx)
 
 	softc = iflib_get_softc(ctx);
 	hw = &softc->hw;
+
+	/* A departed device may be back; look before tearing it down. */
+	atomic_clear_long(&hw->flags, AQ_HW_FLAG_ERR_UNPLUG);
+	(void)AQ_READ_REG(hw, 0x10);
 
 	/* disable interrupt */
 	aq_if_disable_intr(ctx);

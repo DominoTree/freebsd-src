@@ -86,8 +86,11 @@ aq_hw_invalidate_descriptor_cache(struct aq_hw *hw)
 inline uint32_t
 aq_hw_read_reg(struct aq_hw *hw, uint32_t reg)
 {
-	uint32_t val = le32toh(bus_space_read_4(hw->hw_tag, hw->hw_handle, reg));
+	uint32_t val;
 
+	if (aq_hw_err_from_flags(hw) != 0)
+		return (0xFFFFFFFFU);
+	val = le32toh(bus_space_read_4(hw->hw_tag, hw->hw_handle, reg));
 	if (__predict_false(val == 0xFFFFFFFFU) &&
 	    le32toh(bus_space_read_4(hw->hw_tag, hw->hw_handle, 0x10)) ==
 	    0xFFFFFFFFU)
@@ -290,6 +293,8 @@ aq_hw_get_link_state(struct aq_hw *hw, uint32_t *link_speed, struct aq_hw_fc_inf
 	fc_neg->fc_tx = false;
 
 	err = hw->fw_ops->get_mode(hw, &mode, &speed, &fc);
+	if (aq_hw_err_from_flags(hw) != 0)
+		return (ENXIO);
 
 	if (err != 0) {
 		device_printf(hw->dev, "get_mode() failed, err %d\n", err);

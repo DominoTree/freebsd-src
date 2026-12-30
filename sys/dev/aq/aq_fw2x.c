@@ -477,6 +477,10 @@ aq_fw2x_get_temp(struct aq_hw* hw, int* temp_mc)
 	/* Toggle the request bit and wait for the F/W to echo it back. */
 	mtx_lock(&hw->fw_mtx);
 	mpi_ctrl = get_mpi_ctrl(hw);
+	if (aq_hw_err_from_flags(hw) != 0) {
+		mtx_unlock(&hw->fw_mtx);
+		return (ENXIO);
+	}
 	req_bit = mpi_ctrl & FW2X_CAP_TEMPERATURE;
 	set_mpi_ctrl(hw, mpi_ctrl ^ FW2X_CAP_TEMPERATURE);
 

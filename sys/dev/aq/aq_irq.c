@@ -464,6 +464,25 @@ aq_link_report_down(struct aq_dev *aq_dev)
 	sbuf_delete(&sb);
 }
 
+static bool
+aq_check_departed(struct aq_dev *aq_dev)
+{
+	struct aq_hw_fc_info fc = {};
+
+	if (aq_dev->departed)
+		return (true);
+	if (aq_hw_err_from_flags(&aq_dev->hw) == 0)
+		return (false);
+
+	aq_dev->departed = true;
+	device_printf(aq_dev->dev, "device is not responding\n");
+	aq_dev->linkup = false;
+	aq_dev->link_speed = 0;
+	iflib_link_state_change(aq_dev->ctx, LINK_STATE_DOWN, 0);
+	aq_mediastatus_update(aq_dev, 0, &fc);
+	return (true);
+}
+
 void
 aq_if_update_admin_status(if_ctx_t ctx)
 {
@@ -476,7 +495,11 @@ aq_if_update_admin_status(if_ctx_t ctx)
 	struct aq_hw_fc_info fc_neg;
 	int err;
 
+	if (aq_check_departed(aq_dev))
+		return;
 	err = aq_hw_get_link_state(hw, &link_speed, &fc_neg);
+	if (err != 0 && aq_check_departed(aq_dev))
+		return;
 	if (err != 0 && !aq_dev->link_read_failed) {
 		aq_dev->link_read_failed = true;
 		device_printf(aq_dev->dev, "link state read failed, error %d; "
