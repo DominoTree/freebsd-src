@@ -114,6 +114,7 @@
 
 #include <sys/param.h>
 #include <sys/endian.h>
+#include <sys/fail.h>
 #include <sys/systm.h>
 #include <sys/sockio.h>
 #include <sys/mbuf.h>
@@ -2198,6 +2199,8 @@ re_rxeof(struct rl_softc *sc, int *rx_npktsp)
 	int			jumbo, maxpkt = 16, rx_npkts = 0;
 
 	RL_LOCK_ASSERT(sc);
+
+	KFAIL_POINT_CODE(DEBUG_FP, re_rxeof_stall, /* delay only */);
 
 	ifp = sc->rl_ifp;
 #ifdef DEV_NETMAP
