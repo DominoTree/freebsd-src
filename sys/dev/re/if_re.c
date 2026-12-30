@@ -266,6 +266,7 @@ static __inline void re_discard_rxbuf
 				(struct rl_softc *, int);
 static int re_newbuf		(struct rl_softc *, int);
 static int re_jumbo_newbuf	(struct rl_softc *, int);
+static struct mbuf *re_jumbo_copy	(struct rl_softc *, int, int);
 static int re_rx_list_init	(struct rl_softc *);
 static int re_jrx_list_init	(struct rl_softc *);
 static int re_tx_list_init	(struct rl_softc *);
@@ -2063,6 +2064,24 @@ re_jumbo_newbuf(struct rl_softc *sc, int idx)
 	return (0);
 }
 
+/* Copy a frame out; a replacement cluster needs contiguous pages. */
+static struct mbuf *
+re_jumbo_copy(struct rl_softc *sc, int idx, int len)
+{
+	struct rl_rxdesc	*rxd;
+	struct mbuf		*m;
+
+	rxd = &sc->rl_ldata.rl_jrx_desc[idx];
+	bus_dmamap_sync(sc->rl_ldata.rl_jrx_mtag, rxd->rx_dmamap,
+	    BUS_DMASYNC_POSTREAD);
+	m = m_devget(mtod(rxd->rx_m, char *), len, ETHER_ALIGN, sc->rl_ifp,
+	    NULL);
+	bus_dmamap_sync(sc->rl_ldata.rl_jrx_mtag, rxd->rx_dmamap,
+	    BUS_DMASYNC_PREREAD);
+
+	return (m);
+}
+
 #ifdef RE_FIXUP_RX
 static __inline void
 re_fixup_rx(struct mbuf *m)
@@ -2292,9 +2311,10 @@ re_rxeof(struct rl_softc *sc, int *rx_npktsp)
 		 * If allocating a replacement mbuf fails,
 		 * reload the current one.
 		 */
-		if (jumbo != 0)
-			rxerr = re_jumbo_newbuf(sc, i);
-		else
+		if (jumbo != 0) {
+			m = re_jumbo_copy(sc, i, total_len - ETHER_CRC_LEN);
+			rxerr = m == NULL ? ENOBUFS : 0;
+		} else
 			rxerr = re_newbuf(sc, i);
 		if (rxerr != 0) {
 			if_inc_counter(ifp, IFCOUNTER_IQDROPS, 1);
@@ -2306,14 +2326,12 @@ re_rxeof(struct rl_softc *sc, int *rx_npktsp)
 			continue;
 		}
 
-		if (sc->rl_head != NULL) {
-			if (jumbo != 0)
-				m->m_len = total_len;
-			else {
-				m->m_len = total_len % RE_RX_DESC_BUFLEN;
-				if (m->m_len == 0)
-					m->m_len = RE_RX_DESC_BUFLEN;
-			}
+		if (jumbo != 0)
+			re_discard_rxbuf(sc, i);
+		else if (sc->rl_head != NULL) {
+			m->m_len = total_len % RE_RX_DESC_BUFLEN;
+			if (m->m_len == 0)
+				m->m_len = RE_RX_DESC_BUFLEN;
 			/*
 			 * Special case: if there's 4 bytes or less
 			 * in this buffer, the mbuf can be discarded:
@@ -2337,7 +2355,8 @@ re_rxeof(struct rl_softc *sc, int *rx_npktsp)
 			    (total_len - ETHER_CRC_LEN);
 
 #ifdef RE_FIXUP_RX
-		re_fixup_rx(m);
+		if (jumbo == 0)
+			re_fixup_rx(m);
 #endif
 		if_inc_counter(ifp, IFCOUNTER_IPACKETS, 1);
 		m->m_pkthdr.rcvif = ifp;
