@@ -25,7 +25,7 @@
 .\" OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE,
 .\" EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 .\"
-.Dd October 17, 2022
+.Dd January 1, 2027
 .Dt PTHREAD_SCHEDPARAM 3
 .Os
 .Sh NAME
@@ -53,6 +53,10 @@ The scheduling policy for a thread can either be
 (round-robin), or
 .Dv SCHED_OTHER
 (timesharing).
+.Dv SCHED_RESET_ON_FORK
+may be ORed into the policy to keep new threads and child processes from
+inheriting a realtime policy; see
+.Xr sched_setscheduler 2 .
 Valid thread priorities (accessed via
 .Va param->sched_priority )
 must be within the range returned by the
@@ -90,7 +94,8 @@ Non-existent thread
 .El
 .Sh SEE ALSO
 .Xr sched_get_priority_max 2 ,
-.Xr sched_get_priority_min 2
+.Xr sched_get_priority_min 2 ,
+.Xr sched_setscheduler 2
 .Sh STANDARDS
 The
 .Fn pthread_setschedparam

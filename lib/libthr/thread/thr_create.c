@@ -104,6 +104,7 @@ _pthread_create(pthread_t * __restrict thread,
 
 		new_thread->attr.prio = curthread->attr.prio;
 		new_thread->attr.sched_policy = curthread->attr.sched_policy;
+		_thr_sched_fork(&new_thread->attr);
 	}
 
 	new_thread->tid = TID_TERMINATED;

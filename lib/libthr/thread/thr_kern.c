@@ -66,7 +66,7 @@ int
 _rtp_to_schedparam(const struct rtprio *rtp, int *policy,
 	struct sched_param *param)
 {
-	switch(rtp->type) {
+	switch(rtp->type & ~RTP_PRIO_RESET_ON_FORK) {
 	case RTP_PRIO_REALTIME:
 		*policy = SCHED_RR;
 		param->sched_priority = RTP_PRIO_MAX - rtp->prio;
@@ -80,6 +80,8 @@ _rtp_to_schedparam(const struct rtprio *rtp, int *policy,
 		param->sched_priority = 0;
 		break;
 	}
+	if ((rtp->type & RTP_PRIO_RESET_ON_FORK) != 0)
+		*policy |= SCHED_RESET_ON_FORK;
 	return (0);
 }
 
@@ -87,7 +89,7 @@ int
 _schedparam_to_rtp(int policy, const struct sched_param *param,
 	struct rtprio *rtp)
 {
-	switch(policy) {
+	switch(policy & ~SCHED_RESET_ON_FORK) {
 	case SCHED_RR:
 		rtp->type = RTP_PRIO_REALTIME;
 		rtp->prio = RTP_PRIO_MAX - param->sched_priority;
@@ -102,7 +104,19 @@ _schedparam_to_rtp(int policy, const struct sched_param *param,
 		rtp->prio = 0;
 		break;
 	}
+	if ((policy & SCHED_RESET_ON_FORK) != 0)
+		rtp->type |= RTP_PRIO_RESET_ON_FORK;
 	return (0);
+}
+
+/* Match what the kernel does for a child of a SCHED_RESET_ON_FORK thread. */
+void
+_thr_sched_fork(struct pthread_attr *attr)
+{
+	if ((attr->sched_policy & SCHED_RESET_ON_FORK) != 0) {
+		attr->sched_policy = SCHED_OTHER;
+		attr->prio = 0;
+	}
 }
 
 int

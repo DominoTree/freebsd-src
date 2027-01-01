@@ -238,6 +238,7 @@ thr_fork_impl(const struct thr_fork_args *a)
 
 		/* child is a new kernel thread. */
 		thr_self(&curthread->tid);
+		_thr_sched_fork(&curthread->attr);
 
 		/* clear other threads locked us. */
 		_thr_umutex_init(&curthread->lock);
