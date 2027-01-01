@@ -292,6 +292,8 @@ sys_sched_getscheduler(struct thread *td, struct sched_getscheduler_args *uap)
 	}
 
 	e = kern_sched_getscheduler(td, targettd, &policy);
+	if (e == 0 && (targettd->td_flags & TDF_RESETPRI) != 0)
+		policy |= SCHED_RESET_ON_FORK;
 	PROC_UNLOCK(targetp);
 	if (e == 0)
 		td->td_retval[0] = policy;

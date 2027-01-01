@@ -131,6 +131,8 @@ ksched_setparam(struct ksched *ksched,
 	int e, policy;
 
 	e = getscheduler(ksched, td, &policy);
+	if ((td->td_flags & TDF_RESETPRI) != 0)
+		policy |= SCHED_RESET_ON_FORK;
 	if (e == 0)
 		e = ksched_setscheduler(ksched, td, policy, param);
 	return (e);
@@ -171,9 +173,12 @@ ksched_setscheduler(struct ksched *ksched, struct thread *td, int policy,
     const struct sched_param *param)
 {
 	struct rtprio rtp;
-	int e;
+	int e, flags;
 
 	e = 0;
+	flags = (policy & SCHED_RESET_ON_FORK) != 0 ?
+	    RTP_PRIO_RESET_ON_FORK : 0;
+	policy &= ~SCHED_RESET_ON_FORK;
 	switch(policy) {
 	case SCHED_RR:
 	case SCHED_FIFO:
@@ -182,6 +187,7 @@ ksched_setscheduler(struct ksched *ksched, struct thread *td, int policy,
 			rtp.prio = p4prio_to_rtpprio(param->sched_priority);
 			rtp.type = (policy == SCHED_FIFO) ? RTP_PRIO_FIFO :
 			    RTP_PRIO_REALTIME;
+			rtp.type |= flags;
 			rtp_to_pri(&rtp, td);
 		} else {
 			e = EINVAL;
@@ -190,7 +196,7 @@ ksched_setscheduler(struct ksched *ksched, struct thread *td, int policy,
 	case SCHED_OTHER:
 		if (param->sched_priority >= 0 && param->sched_priority <=
 		    (PRI_MAX_TIMESHARE - PRI_MIN_TIMESHARE)) {
-			rtp.type = RTP_PRIO_NORMAL;
+			rtp.type = RTP_PRIO_NORMAL | flags;
 			rtp.prio = p4prio_to_tsprio(param->sched_priority);
 			rtp_to_pri(&rtp, td);
 		} else {

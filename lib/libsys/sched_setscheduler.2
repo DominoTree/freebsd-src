@@ -22,7 +22,7 @@
 .\" OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF
 .\" SUCH DAMAGE.
 .\"
-.Dd March 12, 1998
+.Dd January 1, 2027
 .Dt SCHED_SETSCHEDULER 2
 .Os
 .Sh NAME
@@ -90,6 +90,18 @@ The standard time sharing scheduler;
 Round-robin scheduling across same priority processes.
 .El
 .Pp
+.Dv SCHED_RESET_ON_FORK
+may be ORed into
+.Fa policy .
+New threads and child processes then start with
+.Dv SCHED_OTHER
+instead of inheriting
+.Dv SCHED_FIFO
+or
+.Dv SCHED_RR ,
+and child processes do not inherit a negative nice value.
+They do not inherit the flag.
+.Pp
 The
 .Vt sched_param
 structure is defined in
@@ -104,7 +116,10 @@ The
 .Fn sched_getscheduler
 system call returns the scheduling policy of the process specified
 by
-.Fa pid .
+.Fa pid ,
+including
+.Dv SCHED_RESET_ON_FORK
+if it is set.
 .Pp
 If a process specified by
 .Fa pid

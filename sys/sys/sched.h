@@ -561,6 +561,9 @@ void ast_scheduler(struct thread *td, int tda);
 #define SCHED_OTHER     2
 #define SCHED_RR        3
 
+/* ORed into the policy; children do not inherit realtime priority. */
+#define SCHED_RESET_ON_FORK	0x40000000
+
 struct sched_param {
         int     sched_priority;
 };

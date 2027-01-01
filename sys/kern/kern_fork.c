@@ -555,6 +555,9 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	td2->td_vnet_lpush = NULL;
 #endif
 
+	if ((td->td_flags & TDF_RESETPRI) != 0 && p2->p_nice < 0)
+		p2->p_nice = 0;
+
 	/*
 	 * Allow the scheduler to initialize the child.
 	 */
@@ -567,6 +570,7 @@ do_fork(struct thread *td, struct fork_req *fr, struct proc *p2, struct thread *
 	if ((fr->fr_flags & RFPPWAIT) != 0)
 		ast_sched_locked(td, TDA_VFORK);
 	thread_unlock(td);
+	rtp_fork(td, td2);
 
 	/*
 	 * Duplicate sub-structures as needed.

@@ -213,7 +213,7 @@ thread_create(struct thread *td, struct rtprio *rtp,
 	p = td->td_proc;
 
 	if (rtp != NULL) {
-		switch(rtp->type) {
+		switch(rtp->type & ~RTP_PRIO_RESET_ON_FORK) {
 		case RTP_PRIO_REALTIME:
 		case RTP_PRIO_FIFO:
 			/* Only root can set scheduler policy */
@@ -290,7 +290,9 @@ thread_create(struct thread *td, struct rtprio *rtp,
 	tidhash_add(newtd);
 
 	/* ignore timesharing class */
-	if (rtp != NULL && !(td->td_pri_class == PRI_TIMESHARE &&
+	if (rtp == NULL)
+		rtp_fork(td, newtd);
+	else if (!(td->td_pri_class == PRI_TIMESHARE &&
 	    rtp->type == RTP_PRIO_NORMAL))
 		rtp_to_pri(rtp, newtd);
 

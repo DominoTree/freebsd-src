@@ -48,12 +48,15 @@
 #define RTP_PRIO_NORMAL		PRI_TIMESHARE	/* time sharing process */
 #define RTP_PRIO_IDLE		PRI_IDLE	/* idle process */
 
+/* Flag, ORed into the type: children do not inherit realtime priority. */
+#define RTP_PRIO_RESET_ON_FORK	0x0100
+
 /* RTP_PRIO_FIFO is POSIX.1B SCHED_FIFO.
  */
 
 #define RTP_PRIO_FIFO_BIT	PRI_FIFO_BIT
 #define RTP_PRIO_FIFO		PRI_FIFO
-#define RTP_PRIO_BASE(P)	PRI_BASE(P)
+#define RTP_PRIO_BASE(P)	PRI_BASE((P) & ~RTP_PRIO_RESET_ON_FORK)
 #define RTP_PRIO_IS_REALTIME(P) PRI_IS_REALTIME(P)
 #define RTP_PRIO_NEED_RR(P)	PRI_NEED_RR(P)
 
@@ -80,6 +83,7 @@ struct rtprio {
 struct thread;
 int	rtp_to_pri(struct rtprio *, struct thread *);
 void	pri_to_rtp(struct thread *, struct rtprio *);
+void	rtp_fork(struct thread *, struct thread *);
 #endif
 #endif
 

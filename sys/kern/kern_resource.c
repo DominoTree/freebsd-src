@@ -353,6 +353,8 @@ kern_rtprio_thread(struct thread *td, int function, lwpid_t lwpid,
 		if ((error = p_cansee(td, p)))
 			break;
 		pri_to_rtp(td1, &rtp);
+		if ((td1->td_flags & TDF_RESETPRI) != 0)
+			rtp.type |= RTP_PRIO_RESET_ON_FORK;
 		PROC_UNLOCK(p);
 		return (copyout(&rtp, urtp, sizeof(struct rtprio)));
 	case RTP_SET:
@@ -533,7 +535,11 @@ rtp_to_pri(struct rtprio *rtp, struct thread *td)
 
 	thread_lock(td);
 	oldclass = td->td_pri_class;
-	sched_class(td, rtp->type);	/* XXX fix */
+	if ((rtp->type & RTP_PRIO_RESET_ON_FORK) != 0)
+		td->td_flags |= TDF_RESETPRI;
+	else
+		td->td_flags &= ~TDF_RESETPRI;
+	sched_class(td, rtp->type & ~RTP_PRIO_RESET_ON_FORK);	/* XXX fix */
 	oldpri = td->td_user_pri;
 	sched_user_prio(td, newpri);
 	if (td->td_user_pri != oldpri && (oldclass != RTP_PRIO_NORMAL ||
@@ -569,6 +575,22 @@ pri_to_rtp(struct thread *td, struct rtprio *rtp)
 	}
 	rtp->type = td->td_pri_class;
 	thread_unlock(td);
+}
+
+/*
+ * Drop the realtime priority newtd inherited if td has TDF_RESETPRI set.
+ */
+void
+rtp_fork(struct thread *td, struct thread *newtd)
+{
+	struct rtprio rtp;
+
+	if ((td->td_flags & TDF_RESETPRI) == 0 ||
+	    !PRI_IS_REALTIME(newtd->td_pri_class))
+		return;
+	rtp.type = RTP_PRIO_NORMAL;
+	rtp.prio = 0;
+	rtp_to_pri(&rtp, newtd);
 }
 
 #if defined(COMPAT_43)
